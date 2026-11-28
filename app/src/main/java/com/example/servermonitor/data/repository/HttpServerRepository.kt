@@ -1,13 +1,20 @@
 package com.example.servermonitor.data.repository
 
+import com.example.servermonitor.data.model.HistoryRange
 import com.example.servermonitor.data.model.HostProcess
 import com.example.servermonitor.data.model.HostToolsInfo
+import com.example.servermonitor.data.model.MetricsSample
 import com.example.servermonitor.data.model.ServerHealth
 import com.example.servermonitor.data.model.ServerSnapshot
 import com.example.servermonitor.data.model.ServerStatus
 import com.example.servermonitor.data.model.ServiceInfo
 import com.example.servermonitor.data.model.ServiceStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,6 +31,62 @@ class HttpServerRepository(
         runCatching {
             val json = requestJson("GET", "$baseUrl/api/status")
             parseSnapshot(json)
+        }
+    }
+
+    override fun observeSnapshots(): Flow<Result<ServerSnapshot>> = flow {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URI("$baseUrl/api/events").toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 15_000
+                setRequestProperty("Accept", "text/event-stream")
+                if (authToken.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer $authToken")
+                }
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                throw IOException("SSE HTTP $code")
+            }
+            val reader = connection.inputStream.bufferedReader()
+            while (currentCoroutineContext().isActive) {
+                val line = reader.readLine() ?: break
+                if (line.startsWith("data:")) {
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isNotEmpty()) {
+                        emit(runCatching { parseSnapshot(JSONObject(data)) })
+                    }
+                }
+            }
+            emit(Result.failure(IOException("SSE stream closed")))
+        } catch (t: Throwable) {
+            emit(Result.failure(t))
+        } finally {
+            connection?.disconnect()
+        }
+    }.flowOn(Dispatchers.IO)
+
+    override suspend fun fetchHistory(range: HistoryRange): Result<List<MetricsSample>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("GET", "$baseUrl/api/history?range=${range.apiKey}")
+            val arr = json.optJSONArray("samples") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        MetricsSample(
+                            timestampMs = obj.optLong("ts", 0L),
+                            cpuPercent = obj.optDouble("cpu", 0.0).toFloat(),
+                            memoryPercent = obj.optDouble("mem", 0.0).toFloat(),
+                            diskPercent = obj.optDouble("disk", 0.0).toFloat(),
+                            networkInMbps = obj.optDouble("netIn", 0.0).toFloat(),
+                            networkOutMbps = obj.optDouble("netOut", 0.0).toFloat()
+                        )
+                    )
+                }
+            }
         }
     }
 

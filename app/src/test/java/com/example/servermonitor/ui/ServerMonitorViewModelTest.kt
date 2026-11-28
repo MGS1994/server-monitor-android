@@ -1,5 +1,6 @@
 package com.example.servermonitor.ui
 
+import com.example.servermonitor.data.model.HistoryRange
 import com.example.servermonitor.data.model.ServiceStatus
 import com.example.servermonitor.data.repository.FakeServerRepository
 import com.example.servermonitor.data.repository.ServerConfig
@@ -38,6 +39,7 @@ class ServerMonitorViewModelTest {
     private fun createViewModel(store: ServerConfigStore = InMemoryConfigStore()): ServerMonitorViewModel {
         return ServerMonitorViewModel(
             configStore = store,
+            metricsHistoryDao = null,
             alertNotifier = null,
             onWidgetSync = null,
             autoRefreshIntervalMs = 0L,
@@ -176,6 +178,20 @@ class ServerMonitorViewModelTest {
         advanceUntilIdle()
 
         assertTrue(vm.uiState.value.snackbarMessage?.contains("reclaimed") == true)
+    }
+
+    @Test
+    fun selectHistoryRange_loadsHistoricalMetrics() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.selectHistoryRange(HistoryRange.TWENTY_FOUR_HOURS)
+        advanceUntilIdle()
+
+        val state = vm.uiState.value
+        assertEquals(HistoryRange.TWENTY_FOUR_HOURS, state.selectedHistoryRange)
+        assertTrue(state.displayedCpuHistory.size > 1)
+        assertTrue(state.displayedMemoryHistory.size > 1)
     }
 
     @Test

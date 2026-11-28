@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.servermonitor.data.local.MetricsHistoryDao
+import com.example.servermonitor.data.local.MetricsHistoryDatabase
+import com.example.servermonitor.data.local.MetricsHistoryEntity
+import com.example.servermonitor.data.model.HistoryRange
 import com.example.servermonitor.data.model.HostProcess
 import com.example.servermonitor.data.model.HostToolsInfo
 import com.example.servermonitor.data.model.ServerSnapshot
@@ -20,6 +24,7 @@ import com.example.servermonitor.notifications.AndroidServerAlertNotifier
 import com.example.servermonitor.notifications.ServerAlertNotifier
 import com.example.servermonitor.widget.ServerMonitorWidgetProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +63,10 @@ data class ServerMonitorUiState(
     val activeAlertBanner: String? = null,
     val cpuHistory: List<Float> = emptyList(),
     val memoryHistory: List<Float> = emptyList(),
+    val selectedHistoryRange: HistoryRange = HistoryRange.LIVE,
+    val historicalCpu: List<Float> = emptyList(),
+    val historicalMemory: List<Float> = emptyList(),
+    val isLoadingHistory: Boolean = false,
     val serviceCpuHistory: Map<String, List<Float>> = emptyMap(),
     val showHostToolsSheet: Boolean = false,
     val hostProcesses: List<HostProcess> = emptyList(),
@@ -72,6 +81,12 @@ data class ServerMonitorUiState(
 
     val updatableCount: Int
         get() = services.count { it.hasUpdate }
+
+    val displayedCpuHistory: List<Float>
+        get() = if (selectedHistoryRange == HistoryRange.LIVE) cpuHistory else historicalCpu
+
+    val displayedMemoryHistory: List<Float>
+        get() = if (selectedHistoryRange == HistoryRange.LIVE) memoryHistory else historicalMemory
 
     val filteredServices: List<ServiceInfo>
         get() {
@@ -93,6 +108,7 @@ data class ServerMonitorUiState(
 
 class ServerMonitorViewModel(
     private val configStore: ServerConfigStore? = null,
+    private val metricsHistoryDao: MetricsHistoryDao? = null,
     private val alertNotifier: ServerAlertNotifier? = null,
     private val onWidgetSync: ((ServerSnapshot) -> Unit)? = null,
     private val autoRefreshIntervalMs: Long = 2_000L,
@@ -110,7 +126,8 @@ class ServerMonitorViewModel(
     private val lastServiceStatuses = mutableMapOf<String, ServiceStatus>()
     private val lastAlertTimestamps = mutableMapOf<String, Long>()
     private var lastWidgetSyncMs = 0L
-    private var reconnectBackoffMs = autoRefreshIntervalMs
+    private var reconnectBackoffMs = autoRefreshIntervalMs.coerceAtLeast(2_000L)
+    private var streamJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         ServerMonitorUiState(serverConfig = currentConfig)
@@ -119,27 +136,48 @@ class ServerMonitorViewModel(
 
     init {
         loadSnapshot(initial = true)
-        startAutoRefresh()
+        startRealtimeUpdates()
     }
 
-    private fun startAutoRefresh() {
+    private fun startRealtimeUpdates() {
+        streamJob?.cancel()
         if (autoRefreshIntervalMs <= 0L) return
-        viewModelScope.launch {
-            while (isActive) {
-                val waitMs = if (_uiState.value.connectionError != null) {
-                    reconnectBackoffMs
-                } else {
-                    autoRefreshIntervalMs
+
+        streamJob = viewModelScope.launch {
+            val sseFlow = repository.observeSnapshots()
+            if (sseFlow != null) {
+                while (isActive) {
+                    var receivedAny = false
+                    sseFlow.collect { result ->
+                        result
+                            .onSuccess { snapshot ->
+                                receivedAny = true
+                                applySnapshotSuccess(snapshot)
+                            }
+                            .onFailure { err ->
+                                applySnapshotFailure(err, silent = true)
+                            }
+                    }
+                    val waitMs = if (receivedAny) 2_000L else reconnectBackoffMs
+                    delay(waitMs)
                 }
-                delay(waitMs)
-                val state = _uiState.value
-                if (!state.isLoading &&
-                    !state.isRefreshing &&
-                    !state.isUpdatingAll &&
-                    !state.showConfigSheet &&
-                    state.busyServiceIds.isEmpty()
-                ) {
-                    loadSnapshot(initial = false, silent = true)
+            } else {
+                while (isActive) {
+                    val waitMs = if (_uiState.value.connectionError != null) {
+                        reconnectBackoffMs
+                    } else {
+                        autoRefreshIntervalMs
+                    }
+                    delay(waitMs)
+                    val state = _uiState.value
+                    if (!state.isLoading &&
+                        !state.isRefreshing &&
+                        !state.isUpdatingAll &&
+                        !state.showConfigSheet &&
+                        state.busyServiceIds.isEmpty()
+                    ) {
+                        loadSnapshot(initial = false, silent = true)
+                    }
                 }
             }
         }
@@ -158,47 +196,108 @@ class ServerMonitorViewModel(
                 }
             }
             repository.fetchSnapshot()
-                .onSuccess { snapshot ->
-                    reconnectBackoffMs = autoRefreshIntervalMs
-                    val banner = evaluateAlerts(snapshot)
-                    val now = System.currentTimeMillis()
-                    if (onWidgetSync != null && now - lastWidgetSyncMs >= 10_000L) {
-                        lastWidgetSyncMs = now
-                        viewModelScope.launch(Dispatchers.IO) {
-                            onWidgetSync.invoke(snapshot)
-                        }
-                    }
-                    _uiState.update { state ->
-                        val nextCpu = (state.cpuHistory + snapshot.server.cpuUsagePercent).takeLast(30)
-                        val nextMem = (state.memoryHistory + (snapshot.server.memoryUsageFraction * 100f)).takeLast(30)
-                        val nextSvcCpu = snapshot.services.associate { svc ->
-                            val prev = state.serviceCpuHistory[svc.id].orEmpty()
-                            svc.id to (prev + svc.cpuPercent).takeLast(30)
-                        }
-                        state.copy(
-                            server = snapshot.server,
-                            services = snapshot.services,
-                            isLoading = false,
-                            isRefreshing = false,
-                            connectionError = null,
-                            activeAlertBanner = banner,
-                            cpuHistory = nextCpu,
-                            memoryHistory = nextMem,
-                            serviceCpuHistory = nextSvcCpu
+                .onSuccess { snapshot -> applySnapshotSuccess(snapshot) }
+                .onFailure { err -> applySnapshotFailure(err, silent = silent) }
+        }
+    }
+
+    private fun applySnapshotSuccess(snapshot: ServerSnapshot) {
+        reconnectBackoffMs = autoRefreshIntervalMs.coerceAtLeast(2_000L)
+        val banner = evaluateAlerts(snapshot)
+        val now = System.currentTimeMillis()
+        if (onWidgetSync != null && now - lastWidgetSyncMs >= 10_000L) {
+            lastWidgetSyncMs = now
+            viewModelScope.launch(Dispatchers.IO) {
+                onWidgetSync.invoke(snapshot)
+            }
+        }
+        _uiState.update { state ->
+            val nextCpu = (state.cpuHistory + snapshot.server.cpuUsagePercent).takeLast(30)
+            val nextMem = (state.memoryHistory + (snapshot.server.memoryUsageFraction * 100f)).takeLast(30)
+            val nextSvcCpu = snapshot.services.associate { svc ->
+                val prev = state.serviceCpuHistory[svc.id].orEmpty()
+                svc.id to (prev + svc.cpuPercent).takeLast(30)
+            }
+            state.copy(
+                server = snapshot.server,
+                services = snapshot.services,
+                isLoading = false,
+                isRefreshing = false,
+                connectionError = null,
+                activeAlertBanner = banner,
+                cpuHistory = nextCpu,
+                memoryHistory = nextMem,
+                serviceCpuHistory = nextSvcCpu
+            )
+        }
+    }
+
+    private fun applySnapshotFailure(err: Throwable, silent: Boolean) {
+        reconnectBackoffMs = (reconnectBackoffMs * 2).coerceAtMost(60_000L)
+        val message = err.message ?: "Failed to connect to server"
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                isRefreshing = false,
+                connectionError = message,
+                snackbarMessage = if (silent) it.snackbarMessage else message
+            )
+        }
+    }
+
+    fun selectHistoryRange(range: HistoryRange) {
+        _uiState.update { it.copy(selectedHistoryRange = range) }
+        if (range == HistoryRange.LIVE) return
+
+        val serverKey = if (currentConfig.useDemoMode) "demo" else currentConfig.normalizedBaseUrl
+        val sinceMs = System.currentTimeMillis() - range.durationMs
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingHistory = true) }
+
+            // 1. Load cached samples from Room immediately
+            if (metricsHistoryDao != null) {
+                val cached = metricsHistoryDao.getSamplesSince(serverKey, sinceMs)
+                if (cached.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            historicalCpu = cached.map { s -> s.cpuPercent },
+                            historicalMemory = cached.map { s -> s.memoryPercent }
                         )
                     }
                 }
-                .onFailure { err ->
-                    reconnectBackoffMs = (reconnectBackoffMs * 2).coerceAtMost(60_000L)
-                    val message = err.message ?: "Failed to connect to server"
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            isRefreshing = false,
-                            connectionError = message,
-                            snackbarMessage = if (silent) it.snackbarMessage else message
+            }
+
+            // 2. Sync fresh samples from server and cache in Room
+            repository.fetchHistory(range)
+                .onSuccess { samples ->
+                    if (metricsHistoryDao != null && samples.isNotEmpty()) {
+                        val entities = samples.map { s ->
+                            MetricsHistoryEntity(
+                                serverKey = serverKey,
+                                timestampMs = s.timestampMs,
+                                cpuPercent = s.cpuPercent,
+                                memoryPercent = s.memoryPercent,
+                                diskPercent = s.diskPercent,
+                                networkInMbps = s.networkInMbps,
+                                networkOutMbps = s.networkOutMbps
+                            )
+                        }
+                        metricsHistoryDao.insertAll(entities)
+                        metricsHistoryDao.pruneOlderThan(
+                            System.currentTimeMillis() - HistoryRange.SEVEN_DAYS.durationMs
                         )
                     }
+                    _uiState.update {
+                        it.copy(
+                            historicalCpu = samples.map { s -> s.cpuPercent },
+                            historicalMemory = samples.map { s -> s.memoryPercent },
+                            isLoadingHistory = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isLoadingHistory = false) }
                 }
         }
     }
@@ -260,6 +359,7 @@ class ServerMonitorViewModel(
         configStore?.save(newConfig)
         currentConfig = newConfig
         lastServiceStatuses.clear()
+        reconnectBackoffMs = autoRefreshIntervalMs.coerceAtLeast(2_000L)
         repository = repositoryFactory(newConfig)
         _uiState.update {
             it.copy(
@@ -272,10 +372,14 @@ class ServerMonitorViewModel(
                 activeAlertBanner = null,
                 cpuHistory = emptyList(),
                 memoryHistory = emptyList(),
+                selectedHistoryRange = HistoryRange.LIVE,
+                historicalCpu = emptyList(),
+                historicalMemory = emptyList(),
                 serviceCpuHistory = emptyMap()
             )
         }
         loadSnapshot(initial = true)
+        startRealtimeUpdates()
     }
 
     fun startService(serviceId: String) {
@@ -489,8 +593,10 @@ class ServerMonitorViewModel(
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     val appContext = context.applicationContext
+                    val db = MetricsHistoryDatabase.getInstance(appContext)
                     return ServerMonitorViewModel(
                         configStore = SharedPrefsServerConfigStore(appContext),
+                        metricsHistoryDao = db.metricsHistoryDao(),
                         alertNotifier = AndroidServerAlertNotifier(appContext),
                         onWidgetSync = { snapshot ->
                             val running = snapshot.services.count { it.status == ServiceStatus.RUNNING }

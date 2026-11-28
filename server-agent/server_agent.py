@@ -16,6 +16,7 @@ import platform
 import re
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import threading
@@ -52,9 +53,15 @@ _net_lock = threading.Lock()
 _prev_net_sample = None
 
 _cache_lock = threading.Lock()
+_snapshot_cond = threading.Condition(_cache_lock)
 _cached_snapshot = None
 _cached_snapshot_ts = 0.0
+_snapshot_seq = 0
 _executor = ThreadPoolExecutor(max_workers=6)
+
+_HISTORY_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "metrics_history.db")
+_history_lock = threading.Lock()
+_last_history_record_ts = 0.0
 
 _update_check_lock = threading.Lock()
 # image -> (checked_ts, available_update_str_or_None)
@@ -391,15 +398,99 @@ def get_services(include_logs=True):
     return list(_executor.map(build_service, rows))
 
 
+def _init_history_db():
+    with sqlite3.connect(_HISTORY_DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS metrics_history (
+                ts_ms INTEGER PRIMARY KEY,
+                cpu REAL NOT NULL,
+                mem REAL NOT NULL,
+                disk REAL NOT NULL,
+                net_in REAL NOT NULL,
+                net_out REAL NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+def _record_history_sample(server_metrics):
+    global _last_history_record_ts
+    now = time.time()
+    if now - _last_history_record_ts < 60.0:
+        return
+    _last_history_record_ts = now
+    ts_ms = int(now * 1000)
+    mem_total = max(0.01, float(server_metrics.get("memoryTotalGb", 1.0)))
+    mem_pct = round((float(server_metrics.get("memoryUsedGb", 0.0)) / mem_total) * 100.0, 1)
+    disk_total = max(0.01, float(server_metrics.get("diskTotalGb", 1.0)))
+    disk_pct = round((float(server_metrics.get("diskUsedGb", 0.0)) / disk_total) * 100.0, 1)
+    cutoff_ms = ts_ms - (7 * 86400 * 1000)
+    try:
+        with _history_lock:
+            with sqlite3.connect(_HISTORY_DB_PATH) as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO metrics_history (ts_ms, cpu, mem, disk, net_in, net_out) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        ts_ms,
+                        float(server_metrics.get("cpuUsagePercent", 0.0)),
+                        mem_pct,
+                        disk_pct,
+                        float(server_metrics.get("networkInMbps", 0.0)),
+                        float(server_metrics.get("networkOutMbps", 0.0)),
+                    ),
+                )
+                conn.execute("DELETE FROM metrics_history WHERE ts_ms < ?", (cutoff_ms,))
+                conn.commit()
+    except Exception:
+        logger.exception("Failed to record history sample")
+
+
+def get_history_samples(range_key):
+    now_ms = int(time.time() * 1000)
+    window_ms = {
+        "1h": 3600 * 1000,
+        "24h": 24 * 3600 * 1000,
+        "7d": 7 * 24 * 3600 * 1000,
+    }.get(range_key, 3600 * 1000)
+    since_ms = now_ms - window_ms
+    with _history_lock:
+        with sqlite3.connect(_HISTORY_DB_PATH) as conn:
+            rows = conn.execute(
+                "SELECT ts_ms, cpu, mem, disk, net_in, net_out FROM metrics_history WHERE ts_ms >= ? ORDER BY ts_ms ASC",
+                (since_ms,),
+            ).fetchall()
+
+    # Downsample to at most 180 points for smooth mobile rendering
+    step = max(1, len(rows) // 180)
+    sampled = rows[::step]
+    return [
+        {
+            "ts": r[0],
+            "cpu": r[1],
+            "mem": r[2],
+            "disk": r[3],
+            "netIn": r[4],
+            "netOut": r[5],
+        }
+        for r in sampled
+    ]
+
+
 def refresh_snapshot_cache():
-    global _cached_snapshot, _cached_snapshot_ts
+    global _cached_snapshot, _cached_snapshot_ts, _snapshot_seq
+    server_metrics = get_host_metrics()
+    _record_history_sample(server_metrics)
     snapshot = {
-        "server": get_host_metrics(),
+        "server": server_metrics,
         "services": get_services(include_logs=True),
     }
-    with _cache_lock:
+    with _snapshot_cond:
         _cached_snapshot = snapshot
         _cached_snapshot_ts = time.time()
+        _snapshot_seq += 1
+        _snapshot_cond.notify_all()
     return snapshot
 
 
@@ -446,6 +537,44 @@ class AgentHandler(BaseHTTPRequestHandler):
                 return self._send_json(200, get_cached_snapshot())
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/history":
+            qs = parse_qs(parsed.query)
+            range_key = qs.get("range", ["1h"])[0]
+            try:
+                return self._send_json(200, {
+                    "range": range_key,
+                    "samples": get_history_samples(range_key),
+                })
+            except Exception as e:
+                logger.exception("Failed to fetch history")
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            last_seq = -1
+            try:
+                while True:
+                    with _snapshot_cond:
+                        if _snapshot_seq == last_seq or _cached_snapshot is None:
+                            _snapshot_cond.wait(timeout=5.0)
+                        seq = _snapshot_seq
+                        snap = _cached_snapshot
+                    if snap is not None and seq != last_seq:
+                        last_seq = seq
+                        payload = json.dumps(snap).encode("utf-8")
+                        self.wfile.write(b"event: snapshot\ndata: " + payload + b"\n\n")
+                        self.wfile.flush()
+                    else:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
+            return
 
         if path == "/api/host/processes":
             try:
@@ -598,6 +727,7 @@ class AgentHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    _init_history_db()
     threading.Thread(target=_background_collector, daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), AgentHandler)
     scheme = "http"

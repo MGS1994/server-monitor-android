@@ -227,8 +227,10 @@ fun ServerDashboardScreen(
                                 server = server,
                                 runningCount = runningCount,
                                 totalCount = uiState.services.size,
-                                cpuHistory = uiState.cpuHistory,
-                                memoryHistory = uiState.memoryHistory,
+                                cpuHistory = uiState.displayedCpuHistory,
+                                memoryHistory = uiState.displayedMemoryHistory,
+                                selectedRange = uiState.selectedHistoryRange,
+                                onSelectRange = viewModel::selectHistoryRange,
                                 isPruning = uiState.isPruning,
                                 onPruneDockerImages = viewModel::pruneDockerImages,
                                 onOpenHostTools = viewModel::openHostTools

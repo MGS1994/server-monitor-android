@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -37,6 +38,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.servermonitor.R
+import com.example.servermonitor.data.model.HistoryRange
 import com.example.servermonitor.data.model.ServerHealth
 import com.example.servermonitor.data.model.ServerStatus
 import com.example.servermonitor.ui.theme.StatusColors
@@ -49,6 +51,8 @@ fun ServerOverviewCard(
     totalCount: Int,
     cpuHistory: List<Float>,
     memoryHistory: List<Float>,
+    selectedRange: HistoryRange,
+    onSelectRange: (HistoryRange) -> Unit,
     isPruning: Boolean,
     onPruneDockerImages: () -> Unit,
     onOpenHostTools: () -> Unit,
@@ -111,7 +115,22 @@ fun ServerOverviewCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HistoryRange.entries.forEach { range ->
+                    FilterChip(
+                        selected = selectedRange == range,
+                        onClick = { onSelectRange(range) },
+                        label = { Text(range.label) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             MetricProgressRow(
                 label = "CPU",

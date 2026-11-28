@@ -1,17 +1,22 @@
 package com.example.servermonitor.data.repository
 
+import com.example.servermonitor.data.model.HistoryRange
 import com.example.servermonitor.data.model.HostProcess
 import com.example.servermonitor.data.model.HostToolsInfo
+import com.example.servermonitor.data.model.MetricsSample
 import com.example.servermonitor.data.model.ServerHealth
 import com.example.servermonitor.data.model.ServerSnapshot
 import com.example.servermonitor.data.model.ServerStatus
 import com.example.servermonitor.data.model.ServiceInfo
 import com.example.servermonitor.data.model.ServiceStatus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlin.random.Random
 
 interface ServerRepository {
     suspend fun fetchSnapshot(): Result<ServerSnapshot>
+    fun observeSnapshots(): Flow<Result<ServerSnapshot>>? = null
+    suspend fun fetchHistory(range: HistoryRange): Result<List<MetricsSample>>
     suspend fun startService(serviceId: String): Result<ServiceInfo>
     suspend fun pauseService(serviceId: String): Result<ServiceInfo>
     suspend fun restartService(serviceId: String): Result<ServiceInfo>
@@ -325,5 +330,24 @@ class FakeServerRepository(
                 tailscaleStatus = "100.64.0.10  server  linux  -"
             )
         )
+    }
+
+    override suspend fun fetchHistory(range: HistoryRange): Result<List<MetricsSample>> {
+        delay(simulatedLatencyMs)
+        val now = System.currentTimeMillis()
+        val count = 24
+        val stepMs = range.durationMs / count
+        val samples = (0 until count).map { i ->
+            val ts = now - (count - 1 - i) * stepMs
+            MetricsSample(
+                timestampMs = ts,
+                cpuPercent = (18f + (i % 7) * 3.5f).coerceIn(5f, 95f),
+                memoryPercent = (30f + (i % 5) * 1.2f).coerceIn(10f, 95f),
+                diskPercent = 41.2f,
+                networkInMbps = 12f + (i % 4) * 5f,
+                networkOutMbps = 8f + (i % 3) * 4f
+            )
+        }
+        return Result.success(samples)
     }
 }

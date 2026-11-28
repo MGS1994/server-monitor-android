@@ -77,6 +77,22 @@ data class HostToolsInfo(
     val tailscaleStatus: String
 )
 
+enum class HistoryRange(val label: String, val apiKey: String, val durationMs: Long) {
+    LIVE("Live", "live", 60_000L),
+    ONE_HOUR("1h", "1h", 3_600_000L),
+    TWENTY_FOUR_HOURS("24h", "24h", 86_400_000L),
+    SEVEN_DAYS("7d", "7d", 7L * 86_400_000L)
+}
+
+data class MetricsSample(
+    val timestampMs: Long,
+    val cpuPercent: Float,
+    val memoryPercent: Float,
+    val diskPercent: Float,
+    val networkInMbps: Float,
+    val networkOutMbps: Float
+)
+
 /**
  * Resolves a clickable Web UI URL for a service based on the active server host.
  */
