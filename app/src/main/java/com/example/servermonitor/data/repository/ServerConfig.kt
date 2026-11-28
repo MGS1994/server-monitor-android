@@ -1,6 +1,9 @@
 package com.example.servermonitor.data.repository
 
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -33,10 +36,40 @@ interface ServerConfigStore {
 }
 
 class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
-    private val prefs = context.getSharedPreferences("server_monitor_prefs", Context.MODE_PRIVATE)
 
-    override fun load(): ServerConfig {
-        val profilesJson = prefs.getString(KEY_PROFILES, null)
+    private val prefs: SharedPreferences = createEncryptedPrefs(context.applicationContext)
+
+    private fun createEncryptedPrefs(appContext: Context): SharedPreferences {
+        return runCatching {
+            val masterKey = MasterKey.Builder(appContext)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            val encrypted = EncryptedSharedPreferences.create(
+                appContext,
+                ENCRYPTED_PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+            // One-time migration from legacy plaintext prefs if present
+            val legacy = appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+            if (legacy.all.isNotEmpty() && encrypted.all.isEmpty()) {
+                val cfg = readFrom(legacy)
+                writeTo(encrypted, cfg)
+                legacy.edit().clear().apply()
+            }
+            encrypted
+        }.getOrElse {
+            appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        }
+    }
+
+    override fun load(): ServerConfig = readFrom(prefs)
+
+    override fun save(config: ServerConfig) = writeTo(prefs, config)
+
+    private fun readFrom(source: SharedPreferences): ServerConfig {
+        val profilesJson = source.getString(KEY_PROFILES, null)
         val profiles = if (!profilesJson.isNullOrBlank()) {
             runCatching {
                 val arr = JSONArray(profilesJson)
@@ -59,16 +92,16 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
         }
 
         return ServerConfig(
-            baseUrl = prefs.getString(KEY_BASE_URL, "") ?: "",
-            authToken = prefs.getString(KEY_AUTH_TOKEN, "") ?: "",
-            useDemoMode = prefs.getBoolean(KEY_DEMO_MODE, true),
+            baseUrl = source.getString(KEY_BASE_URL, "") ?: "",
+            authToken = source.getString(KEY_AUTH_TOKEN, "") ?: "",
+            useDemoMode = source.getBoolean(KEY_DEMO_MODE, true),
             profiles = profiles,
-            activeProfileId = prefs.getString(KEY_ACTIVE_PROFILE_ID, null),
-            alertsEnabled = prefs.getBoolean(KEY_ALERTS_ENABLED, true)
+            activeProfileId = source.getString(KEY_ACTIVE_PROFILE_ID, null),
+            alertsEnabled = source.getBoolean(KEY_ALERTS_ENABLED, true)
         )
     }
 
-    override fun save(config: ServerConfig) {
+    private fun writeTo(target: SharedPreferences, config: ServerConfig) {
         val arr = JSONArray().apply {
             config.profiles.forEach { p ->
                 put(
@@ -81,7 +114,7 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
                 )
             }
         }
-        prefs.edit()
+        target.edit()
             .putString(KEY_BASE_URL, config.normalizedBaseUrl)
             .putString(KEY_AUTH_TOKEN, config.authToken.trim())
             .putBoolean(KEY_DEMO_MODE, config.useDemoMode)
@@ -92,6 +125,8 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
     }
 
     private companion object {
+        const val LEGACY_PREFS_NAME = "server_monitor_prefs"
+        const val ENCRYPTED_PREFS_NAME = "server_monitor_prefs_enc"
         const val KEY_BASE_URL = "base_url"
         const val KEY_AUTH_TOKEN = "auth_token"
         const val KEY_DEMO_MODE = "use_demo_mode"

@@ -13,7 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 
 class HttpServerRepository(
     private val baseUrl: String,
@@ -110,7 +110,7 @@ class HttpServerRepository(
         urlString: String,
         readTimeoutMs: Int = 10_000
     ): JSONObject {
-        val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
+        val connection = (URI(urlString).toURL().openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 8000
             readTimeout = readTimeoutMs

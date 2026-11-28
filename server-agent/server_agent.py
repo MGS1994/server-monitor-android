@@ -10,11 +10,13 @@ Usage:
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import os
 import platform
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -23,6 +25,25 @@ from urllib.parse import parse_qs, urlparse
 
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
+TLS_CERT = os.environ.get("TLS_CERT", "").strip()
+TLS_KEY = os.environ.get("TLS_KEY", "").strip()
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+logger = logging.getLogger("server_agent")
+
+
+def validate_service_id(service_id):
+    if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", service_id):
+        raise ValueError("Invalid container name")
+    rc, out, _ = run_cmd(["docker", "ps", "-a", "--format", "{{.Names}}"], timeout=5)
+    if rc != 0:
+        raise RuntimeError("Failed to list containers")
+    valid = {line.strip() for line in out.splitlines() if line.strip()}
+    if service_id not in valid:
+        raise LookupError(f"Unknown container: {service_id}")
 
 _cpu_lock = threading.Lock()
 _prev_cpu_sample = None
@@ -467,8 +488,14 @@ class AgentHandler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             tail = min(500, max(10, int(qs.get("tail", ["150"])[0])))
             try:
+                validate_service_id(service_id)
                 return self._send_json(200, {"logs": get_logs(service_id, tail=tail)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
             except Exception as e:
+                logger.exception("Failed to read logs for %s", service_id)
                 return self._send_json(500, {"error": str(e)})
 
         return self._send_json(404, {"error": "Not found"})
@@ -496,6 +523,16 @@ class AgentHandler(BaseHTTPRequestHandler):
 
         service_id, action = m.group(1), m.group(2)
         try:
+            validate_service_id(service_id)
+        except ValueError as e:
+            return self._send_json(400, {"error": str(e)})
+        except LookupError as e:
+            return self._send_json(404, {"error": str(e)})
+        except Exception as e:
+            return self._send_json(500, {"error": str(e)})
+
+        try:
+            logger.info("Action %s requested for container %s", action, service_id)
             if action == "start":
                 _, status_out, _ = run_cmd(["docker", "inspect", "-f", "{{.State.Paused}}", service_id])
                 cmd = ["docker", "unpause", service_id] if status_out == "true" else ["docker", "start", service_id]
@@ -562,5 +599,12 @@ class AgentHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=_background_collector, daemon=True).start()
-    print(f"Server Monitor Agent listening on 0.0.0.0:{PORT}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), AgentHandler).serve_forever()
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), AgentHandler)
+    scheme = "http"
+    if TLS_CERT and TLS_KEY:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=TLS_CERT, keyfile=TLS_KEY)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        scheme = "https"
+    logger.info("Server Monitor Agent listening on %s://0.0.0.0:%d", scheme, PORT)
+    server.serve_forever()

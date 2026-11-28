@@ -110,6 +110,7 @@ class ServerMonitorViewModel(
     private val lastServiceStatuses = mutableMapOf<String, ServiceStatus>()
     private val lastAlertTimestamps = mutableMapOf<String, Long>()
     private var lastWidgetSyncMs = 0L
+    private var reconnectBackoffMs = autoRefreshIntervalMs
 
     private val _uiState = MutableStateFlow(
         ServerMonitorUiState(serverConfig = currentConfig)
@@ -125,13 +126,17 @@ class ServerMonitorViewModel(
         if (autoRefreshIntervalMs <= 0L) return
         viewModelScope.launch {
             while (isActive) {
-                delay(autoRefreshIntervalMs)
+                val waitMs = if (_uiState.value.connectionError != null) {
+                    reconnectBackoffMs
+                } else {
+                    autoRefreshIntervalMs
+                }
+                delay(waitMs)
                 val state = _uiState.value
                 if (!state.isLoading &&
                     !state.isRefreshing &&
                     !state.isUpdatingAll &&
                     !state.showConfigSheet &&
-                    state.connectionError == null &&
                     state.busyServiceIds.isEmpty()
                 ) {
                     loadSnapshot(initial = false, silent = true)
@@ -154,6 +159,7 @@ class ServerMonitorViewModel(
             }
             repository.fetchSnapshot()
                 .onSuccess { snapshot ->
+                    reconnectBackoffMs = autoRefreshIntervalMs
                     val banner = evaluateAlerts(snapshot)
                     val now = System.currentTimeMillis()
                     if (onWidgetSync != null && now - lastWidgetSyncMs >= 10_000L) {
@@ -183,6 +189,7 @@ class ServerMonitorViewModel(
                     }
                 }
                 .onFailure { err ->
+                    reconnectBackoffMs = (reconnectBackoffMs * 2).coerceAtMost(60_000L)
                     val message = err.message ?: "Failed to connect to server"
                     _uiState.update {
                         it.copy(
