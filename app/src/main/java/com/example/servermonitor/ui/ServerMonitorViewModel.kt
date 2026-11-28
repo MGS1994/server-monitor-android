@@ -74,7 +74,10 @@ data class ServerMonitorUiState(
     val hostToolsInfo: HostToolsInfo? = null,
     val isLoadingHostTools: Boolean = false,
     val inspectInfo: ContainerInspectInfo? = null,
-    val isLoadingInspect: Boolean = false
+    val isLoadingInspect: Boolean = false,
+    val detailBackupInfo: com.example.servermonitor.data.model.ServiceBackupInfo? = null,
+    val pendingBackupServiceId: String? = null,
+    val pendingBackupInfo: com.example.servermonitor.data.model.ServiceBackupInfo? = null
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -409,6 +412,10 @@ class ServerMonitorViewModel(
         performServiceAction(serviceId, "Paused") { repository.pauseService(serviceId) }
     }
 
+    fun stopService(serviceId: String) {
+        performServiceAction(serviceId, "Stopped") { repository.stopService(serviceId) }
+    }
+
     fun restartService(serviceId: String) {
         performServiceAction(
             serviceId = serviceId,
@@ -417,12 +424,46 @@ class ServerMonitorViewModel(
         ) { repository.restartService(serviceId) }
     }
 
-    fun updateService(serviceId: String) {
+    fun updateService(serviceId: String, createBackup: Boolean = false) {
         performServiceAction(
             serviceId = serviceId,
-            successVerb = "Updated",
+            successVerb = if (createBackup) "Backed up & updated" else "Updated",
             optimisticStatus = ServiceStatus.UPDATING
-        ) { repository.updateService(serviceId) }
+        ) { repository.updateService(serviceId, createBackup) }
+    }
+
+    fun requestUpdateService(serviceId: String) {
+        viewModelScope.launch {
+            val info = repository.fetchBackupInfo(serviceId).getOrNull()
+            if (info != null && info.hasConfig) {
+                _uiState.update {
+                    it.copy(
+                        pendingBackupServiceId = serviceId,
+                        pendingBackupInfo = info
+                    )
+                }
+            } else {
+                updateService(serviceId, createBackup = false)
+            }
+        }
+    }
+
+    fun confirmUpdateWithBackup(createBackup: Boolean) {
+        val serviceId = _uiState.value.pendingBackupServiceId ?: return
+        _uiState.update { it.copy(pendingBackupServiceId = null, pendingBackupInfo = null) }
+        updateService(serviceId, createBackup = createBackup)
+    }
+
+    fun dismissUpdateBackupDialog() {
+        _uiState.update { it.copy(pendingBackupServiceId = null, pendingBackupInfo = null) }
+    }
+
+    fun restoreServiceBackup(serviceId: String) {
+        performServiceAction(
+            serviceId = serviceId,
+            successVerb = "Restored backup for",
+            optimisticStatus = ServiceStatus.UPDATING
+        ) { repository.restoreServiceBackup(serviceId) }
     }
 
     fun updateAllServices() {
@@ -591,15 +632,24 @@ class ServerMonitorViewModel(
             it.copy(
                 selectedServiceId = serviceId,
                 inspectInfo = null,
+                detailBackupInfo = null,
                 isLoadingInspect = true
             )
         }
         viewModelScope.launch {
-            repository.inspectService(serviceId)
+            val inspectDeferred = async { repository.inspectService(serviceId) }
+            val backupDeferred = async { repository.fetchBackupInfo(serviceId) }
+            val inspectRes = inspectDeferred.await()
+            val backupInfo = backupDeferred.await().getOrNull()
+            inspectRes
                 .onSuccess { info ->
                     _uiState.update {
                         if (it.selectedServiceId == serviceId) {
-                            it.copy(inspectInfo = info, isLoadingInspect = false)
+                            it.copy(
+                                inspectInfo = info,
+                                detailBackupInfo = backupInfo,
+                                isLoadingInspect = false
+                            )
                         } else {
                             it
                         }
@@ -607,7 +657,14 @@ class ServerMonitorViewModel(
                 }
                 .onFailure {
                     _uiState.update {
-                        if (it.selectedServiceId == serviceId) it.copy(isLoadingInspect = false) else it
+                        if (it.selectedServiceId == serviceId) {
+                            it.copy(
+                                detailBackupInfo = backupInfo,
+                                isLoadingInspect = false
+                            )
+                        } else {
+                            it
+                        }
                     }
                 }
         }

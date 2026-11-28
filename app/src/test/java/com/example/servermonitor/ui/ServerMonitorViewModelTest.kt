@@ -1,7 +1,9 @@
 package com.example.servermonitor.ui
 
 import com.example.servermonitor.data.model.HistoryRange
+import com.example.servermonitor.data.model.ServiceInfo
 import com.example.servermonitor.data.model.ServiceStatus
+import com.example.servermonitor.data.model.resolveWebUiUrl
 import com.example.servermonitor.data.repository.FakeServerRepository
 import com.example.servermonitor.data.repository.ServerConfig
 import com.example.servermonitor.data.repository.ServerConfigStore
@@ -209,6 +211,71 @@ class ServerMonitorViewModelTest {
         assertTrue(state.inspectInfo!!.env.any { it.key == "API_TOKEN" && it.value == "••••••" })
         vm.dismissServiceDetail()
         assertNull(vm.uiState.value.inspectInfo)
+    }
+
+    @Test
+    fun stopService_updatesStatusToStoppedAndZeroesMetrics() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.stopService("jellyfin")
+        advanceUntilIdle()
+
+        val jellyfin = vm.uiState.value.services.first { it.id == "jellyfin" }
+        assertEquals(ServiceStatus.STOPPED, jellyfin.status)
+        assertEquals(0f, jellyfin.cpuPercent)
+        assertEquals(0, jellyfin.memoryMb)
+        assertEquals("Stopped", jellyfin.uptime)
+        assertTrue(vm.uiState.value.server?.disks?.isNotEmpty() == true)
+    }
+
+    @Test
+    fun jellyfinWebUi_uses8097InsteadOf7359() {
+        val svc = ServiceInfo(
+            id = "jellyfin",
+            name = "jellyfin",
+            description = "Media server",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "latest",
+            port = 7359,
+            pid = 123,
+            cpuPercent = 1.0f,
+            memoryMb = 100,
+            uptime = "1h"
+        )
+        assertEquals("http://192.168.1.7:8097", svc.resolveWebUiUrl("http://192.168.1.7:8085"))
+        val pihole = svc.copy(id = "pihole", name = "pihole", port = 53)
+        val sonarr = svc.copy(id = "sonarr", name = "sonarr", port = 80)
+        val prowlarr = svc.copy(id = "prowlarr", name = "prowlarr", port = null)
+        assertEquals("http://192.168.1.7:8800/admin", pihole.resolveWebUiUrl("http://192.168.1.7:8085"))
+        assertEquals("http://192.168.1.7:8989", sonarr.resolveWebUiUrl("http://192.168.1.7:8085"))
+        assertEquals("http://192.168.1.7:9696", prowlarr.resolveWebUiUrl("http://192.168.1.7:8085"))
+    }
+
+    @Test
+    fun appUpdater_versionComparisonWorks() {
+        assertTrue(com.example.servermonitor.data.updater.AppUpdater.isVersionNewer("1.4.0", "1.3.0"))
+        assertFalse(com.example.servermonitor.data.updater.AppUpdater.isVersionNewer("1.3.0", "1.3.0"))
+        assertFalse(com.example.servermonitor.data.updater.AppUpdater.isVersionNewer("1.2.0", "1.3.0"))
+    }
+
+    @Test
+    fun requestUpdateService_opensBackupPromptAndConfirms() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.requestUpdateService("jellyfin")
+        advanceUntilIdle()
+
+        assertEquals("jellyfin", vm.uiState.value.pendingBackupServiceId)
+        assertNotNull(vm.uiState.value.pendingBackupInfo)
+
+        vm.confirmUpdateWithBackup(createBackup = true)
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.pendingBackupServiceId)
+        val jellyfin = vm.uiState.value.services.first { it.id == "jellyfin" }
+        assertNull(jellyfin.availableUpdateVersion)
     }
 
     @Test

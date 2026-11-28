@@ -17,6 +17,19 @@ enum class ServiceStatus {
 }
 
 @Immutable
+data class DiskInfo(
+    val mountPoint: String,
+    val filesystem: String,
+    val usedGb: Float,
+    val totalGb: Float,
+    val freeGb: Float,
+    val isLocal: Boolean = true
+) {
+    val usageFraction: Float
+        get() = if (totalGb > 0f) (usedGb / totalGb).coerceIn(0f, 1f) else 0f
+}
+
+@Immutable
 data class ServerStatus(
     val name: String,
     val host: String,
@@ -24,10 +37,16 @@ data class ServerStatus(
     val uptime: String,
     val health: ServerHealth,
     val cpuUsagePercent: Float,
+    val cpuModel: String = "",
+    val cpuCores: Int = 0,
+    val cpuArch: String = "",
+    val cpuTempC: Float? = null,
     val memoryUsedGb: Float,
     val memoryTotalGb: Float,
     val diskUsedGb: Float,
     val diskTotalGb: Float,
+    val diskFreeGb: Float = 0f,
+    val disks: List<DiskInfo> = emptyList(),
     val networkInMbps: Float,
     val networkOutMbps: Float,
     val dockerDiskSummary: String? = null,
@@ -56,6 +75,9 @@ data class ServiceInfo(
     val pid: Int?,
     val cpuPercent: Float,
     val memoryMb: Int,
+    val netInMbps: Float = 0f,
+    val netOutMbps: Float = 0f,
+    val netSummary: String = "",
     val uptime: String,
     val recentLogs: List<String> = emptyList()
 ) {
@@ -80,7 +102,14 @@ data class HostProcess(
 data class HostToolsInfo(
     val diskDf: String,
     val memoryFree: String,
-    val tailscaleStatus: String
+    val tailscaleStatus: String,
+    val memUsedMb: Int = 0,
+    val memTotalMb: Int = 0,
+    val swapUsedMb: Int = 0,
+    val swapTotalMb: Int = 0,
+    val tailscaleOnline: Boolean = false,
+    val tailscaleIp: String = "",
+    val tailscalePeers: List<String> = emptyList()
 )
 
 @Immutable
@@ -100,6 +129,17 @@ data class ContainerNetwork(
 data class ContainerEnvVar(
     val key: String,
     val value: String
+)
+
+@Immutable
+data class ServiceBackupInfo(
+    val hasConfig: Boolean,
+    val configPath: String = "",
+    val estimatedMb: Float = 0f,
+    val freeGb: Float = 0f,
+    val hasBackup: Boolean = false,
+    val backupTimestamp: String? = null,
+    val backupSizeMb: Float = 0f
 )
 
 @Immutable
@@ -136,7 +176,11 @@ fun ServiceInfo.resolveWebUiUrl(serverBaseUrl: String): String? {
 
     return when (name.lowercase()) {
         "qbittorrent" -> "http://$host/torrent/"
-        "pihole" -> "http://$host:${port ?: 8800}/admin"
+        "pihole" -> "http://$host:${port?.takeIf { it != 53 && it != 67 && it != 123 } ?: 8800}/admin"
+        "jellyfin" -> "http://$host:${port?.takeIf { it != 7359 && it != 1900 } ?: 8097}"
+        "sonarr" -> "http://$host:${port?.takeIf { it > 1024 } ?: 8989}"
+        "prowlarr" -> "http://$host:${port?.takeIf { it > 1024 } ?: 9696}"
+        "uptime-kuma" -> "http://$host:${port?.takeIf { it > 1024 } ?: 3001}"
         "nginx" -> "http://$host/"
         "mariadb_server", "redis" -> null
         else -> port?.let { "http://$host:$it" }

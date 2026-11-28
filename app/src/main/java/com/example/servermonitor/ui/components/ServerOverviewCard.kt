@@ -1,6 +1,8 @@
 package com.example.servermonitor.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,6 +15,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
@@ -36,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.servermonitor.R
 import com.example.servermonitor.data.model.HistoryRange
@@ -59,6 +64,7 @@ fun ServerOverviewCard(
     modifier: Modifier = Modifier
 ) {
     var showPruneConfirm by remember { mutableStateOf(false) }
+    var disksExpanded by remember { mutableStateOf(false) }
 
     ElevatedCard(
         modifier = modifier.fillMaxWidth(),
@@ -91,6 +97,21 @@ fun ServerOverviewCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val hwParts = listOfNotNull(
+                            server.cpuModel.takeIf { it.isNotBlank() },
+                            server.cpuCores.takeIf { it > 0 }?.let { "$it cores" },
+                            server.cpuArch.takeIf { it.isNotBlank() },
+                            server.cpuTempC?.let { String.format(Locale.US, "%.1f°C", it) }
+                        )
+                        if (hwParts.isNotEmpty()) {
+                            Text(
+                                text = hwParts.joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
                 HealthBadge(health = server.health)
@@ -151,16 +172,82 @@ fun ServerOverviewCard(
                 history = memoryHistory
             )
             Spacer(modifier = Modifier.height(10.dp))
-            MetricProgressRow(
-                label = "Disk",
-                valueLabel = String.format(
-                    Locale.US,
-                    "%.0f / %.0f GB",
-                    server.diskUsedGb,
-                    server.diskTotalGb
-                ),
-                progress = server.diskUsageFraction
-            )
+            val diskFreeText = if (server.diskFreeGb > 0f) {
+                String.format(Locale.US, " (%.0f GB free)", server.diskFreeGb)
+            } else {
+                ""
+            }
+            val diskLabel = if (server.disks.size > 1) {
+                "Disk (${server.disks.size} drives)"
+            } else {
+                "Disk"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = server.disks.isNotEmpty()) {
+                        disksExpanded = !disksExpanded
+                    }
+                    .padding(vertical = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        MetricProgressRow(
+                            label = diskLabel,
+                            valueLabel = String.format(
+                                Locale.US,
+                                "%.0f / %.0f GB%s",
+                                server.diskUsedGb,
+                                server.diskTotalGb,
+                                diskFreeText
+                            ),
+                            progress = server.diskUsageFraction
+                        )
+                    }
+                    if (server.disks.isNotEmpty()) {
+                        Icon(
+                            imageVector = if (disksExpanded) {
+                                Icons.Default.KeyboardArrowUp
+                            } else {
+                                Icons.Default.KeyboardArrowDown
+                            },
+                            contentDescription = if (disksExpanded) "Collapse drives" else "Expand drives",
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = disksExpanded && server.disks.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, top = 8.dp, end = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        server.disks.forEach { disk ->
+                            val tag = if (disk.isLocal) "" else " • Cloud"
+                            MetricProgressRow(
+                                label = "${disk.mountPoint}$tag",
+                                valueLabel = String.format(
+                                    Locale.US,
+                                    "%.0f / %.0f GB (%.0f GB free)",
+                                    disk.usedGb,
+                                    disk.totalGb,
+                                    disk.freeGb
+                                ),
+                                progress = disk.usageFraction
+                            )
+                        }
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -294,17 +381,24 @@ private fun MetricProgressRow(
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
             )
             Text(
                 text = valueLabel,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
             )
         }
         Spacer(modifier = Modifier.height(4.dp))

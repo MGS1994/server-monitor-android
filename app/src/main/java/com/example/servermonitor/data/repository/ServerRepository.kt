@@ -23,8 +23,13 @@ interface ServerRepository {
     suspend fun fetchHistory(range: HistoryRange): Result<List<MetricsSample>>
     suspend fun startService(serviceId: String): Result<ServiceInfo>
     suspend fun pauseService(serviceId: String): Result<ServiceInfo>
+    suspend fun stopService(serviceId: String): Result<ServiceInfo>
     suspend fun restartService(serviceId: String): Result<ServiceInfo>
-    suspend fun updateService(serviceId: String): Result<ServiceInfo>
+    suspend fun updateService(serviceId: String, createBackup: Boolean = false): Result<ServiceInfo>
+    suspend fun fetchBackupInfo(serviceId: String): Result<com.example.servermonitor.data.model.ServiceBackupInfo> =
+        Result.success(com.example.servermonitor.data.model.ServiceBackupInfo(hasConfig = false))
+    suspend fun restoreServiceBackup(serviceId: String): Result<ServiceInfo> =
+        Result.failure(UnsupportedOperationException("Restore not supported"))
     suspend fun fetchServiceLogs(serviceId: String, tail: Int = 150): Result<List<String>>
     suspend fun pruneDockerImages(): Result<String>
     suspend fun fetchHostProcesses(): Result<List<HostProcess>>
@@ -43,10 +48,33 @@ class FakeServerRepository(
         uptime = "18d 07h 42m",
         health = ServerHealth.ONLINE,
         cpuUsagePercent = 28.4f,
+        cpuModel = "Intel Celeron N5105",
+        cpuCores = 4,
+        cpuArch = "x86_64",
+        cpuTempC = 46.5f,
         memoryUsedGb = 9.8f,
         memoryTotalGb = 32.0f,
-        diskUsedGb = 412.0f,
-        diskTotalGb = 1000.0f,
+        diskUsedGb = 211.0f,
+        diskTotalGb = 514.0f,
+        diskFreeGb = 277.0f,
+        disks = listOf(
+            com.example.servermonitor.data.model.DiskInfo(
+                mountPoint = "/",
+                filesystem = "/dev/mmcblk1p2",
+                usedGb = 12.0f,
+                totalGb = 56.0f,
+                freeGb = 41.0f,
+                isLocal = true
+            ),
+            com.example.servermonitor.data.model.DiskInfo(
+                mountPoint = "/mnt/drive1",
+                filesystem = "/dev/sda1",
+                usedGb = 199.0f,
+                totalGb = 458.0f,
+                freeGb = 236.0f,
+                isLocal = true
+            )
+        ),
         networkInMbps = 36.2f,
         networkOutMbps = 19.4f,
         dockerDiskSummary = "Images: 6.4GB (1.2GB reclaimable) • Containers: 420MB",
@@ -89,6 +117,9 @@ class FakeServerRepository(
             pid = 2110,
             cpuPercent = 12.6f,
             memoryMb = 1420,
+            netInMbps = 2.4f,
+            netOutMbps = 14.8f,
+            netSummary = "1.2GB / 8.4GB",
             uptime = "30s",
             recentLogs = listOf(
                 "[INF] Startup complete in 1.8s",
@@ -263,6 +294,25 @@ class FakeServerRepository(
         return Result.success(updated)
     }
 
+    override suspend fun stopService(serviceId: String): Result<ServiceInfo> {
+        delay(simulatedLatencyMs)
+        val index = services.indexOfFirst { it.id == serviceId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Service $serviceId not found"))
+        val current = services[index]
+        val updated = current.copy(
+            status = ServiceStatus.STOPPED,
+            pid = null,
+            cpuPercent = 0f,
+            memoryMb = 0,
+            netInMbps = 0f,
+            netOutMbps = 0f,
+            uptime = "Stopped",
+            recentLogs = listOf("[WARN] Container stopped") + current.recentLogs.take(4)
+        )
+        services[index] = updated
+        return Result.success(updated)
+    }
+
     override suspend fun restartService(serviceId: String): Result<ServiceInfo> {
         delay(simulatedLatencyMs)
         val index = services.indexOfFirst { it.id == serviceId }
@@ -277,7 +327,7 @@ class FakeServerRepository(
         return Result.success(updated)
     }
 
-    override suspend fun updateService(serviceId: String): Result<ServiceInfo> {
+    override suspend fun updateService(serviceId: String, createBackup: Boolean): Result<ServiceInfo> {
         delay(simulatedLatencyMs * 2)
         val index = services.indexOfFirst { it.id == serviceId }
         if (index == -1) return Result.failure(IllegalArgumentException("Service $serviceId not found"))
@@ -289,6 +339,34 @@ class FakeServerRepository(
             availableUpdateVersion = null,
             status = if (current.status == ServiceStatus.PAUSED) ServiceStatus.PAUSED else ServiceStatus.RUNNING,
             recentLogs = listOf("[INFO] Pulled latest image ($targetVersion)") + current.recentLogs.take(4)
+        )
+        services[index] = updated
+        return Result.success(updated)
+    }
+
+    override suspend fun fetchBackupInfo(serviceId: String): Result<com.example.servermonitor.data.model.ServiceBackupInfo> {
+        delay(simulatedLatencyMs / 2)
+        return Result.success(
+            com.example.servermonitor.data.model.ServiceBackupInfo(
+                hasConfig = true,
+                configPath = "/home/mgs/services/$serviceId/config",
+                estimatedMb = 142.0f,
+                freeGb = 277.0f,
+                hasBackup = true,
+                backupTimestamp = "2026-11-28 14:00",
+                backupSizeMb = 64.5f
+            )
+        )
+    }
+
+    override suspend fun restoreServiceBackup(serviceId: String): Result<ServiceInfo> {
+        delay(simulatedLatencyMs)
+        val index = services.indexOfFirst { it.id == serviceId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Service $serviceId not found"))
+        val current = services[index]
+        val updated = current.copy(
+            status = ServiceStatus.RUNNING,
+            recentLogs = listOf("[INFO] Restored /config backup") + current.recentLogs.take(4)
         )
         services[index] = updated
         return Result.success(updated)

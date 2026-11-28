@@ -46,14 +46,17 @@ fun ServiceDetailSheet(
     service: ServiceInfo,
     cpuHistory: List<Float>,
     inspectInfo: ContainerInspectInfo?,
+    backupInfo: com.example.servermonitor.data.model.ServiceBackupInfo? = null,
     isLoadingInspect: Boolean,
     webUiUrl: String?,
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onStart: () -> Unit,
     onPause: () -> Unit,
+    onStop: () -> Unit,
     onRestart: () -> Unit,
     onUpdate: () -> Unit,
+    onRestoreBackup: () -> Unit = {},
     onViewFullLogs: () -> Unit,
     onOpenWebUi: (String) -> Unit
 ) {
@@ -110,6 +113,17 @@ fun ServiceDetailSheet(
                 )
             }
             DetailRow("Memory", "${service.memoryMb} MB")
+            if (service.netSummary.isNotBlank() || service.netInMbps > 0f || service.netOutMbps > 0f) {
+                val netText = buildString {
+                    if (service.netInMbps > 0f || service.netOutMbps > 0f) {
+                        append(String.format(Locale.US, "↓%.2f / ↑%.2f Mbps", service.netInMbps, service.netOutMbps))
+                        if (service.netSummary.isNotBlank()) append(" (${service.netSummary})")
+                    } else {
+                        append(service.netSummary)
+                    }
+                }
+                DetailRow("Network I/O", netText)
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -128,6 +142,13 @@ fun ServiceDetailSheet(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Pause")
                     }
+                    OutlinedButton(
+                        onClick = onStop,
+                        enabled = !isBusy,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Stop")
+                    }
                 } else {
                     Button(
                         onClick = onStart,
@@ -137,6 +158,15 @@ fun ServiceDetailSheet(
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Start")
+                    }
+                    if (service.status == ServiceStatus.PAUSED) {
+                        OutlinedButton(
+                            onClick = onStop,
+                            enabled = !isBusy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Stop")
+                        }
                     }
                 }
 
@@ -174,6 +204,18 @@ fun ServiceDetailSheet(
                     ) {
                         Text("Open Web UI")
                     }
+                }
+            }
+
+            if (backupInfo?.hasBackup == true) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onRestoreBackup,
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val ts = backupInfo.backupTimestamp?.let { " ($it)" } ?: ""
+                    Text("Restore Backup$ts")
                 }
             }
 

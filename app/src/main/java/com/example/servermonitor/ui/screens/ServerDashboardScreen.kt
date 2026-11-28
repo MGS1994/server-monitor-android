@@ -332,7 +332,8 @@ fun ServerDashboardScreen(
                                 onClick = { viewModel.selectService(service.id) },
                                 onStartClick = { viewModel.startService(service.id) },
                                 onPauseClick = { viewModel.pauseService(service.id) },
-                                onUpdateClick = { viewModel.updateService(service.id) },
+                                onStopClick = { viewModel.stopService(service.id) },
+                                onUpdateClick = { viewModel.requestUpdateService(service.id) },
                                 onOpenWebUiClick = openUrl
                             )
                         }
@@ -347,14 +348,17 @@ fun ServerDashboardScreen(
             service = selected,
             cpuHistory = uiState.serviceCpuHistory[selected.id].orEmpty(),
             inspectInfo = uiState.inspectInfo,
+            backupInfo = uiState.detailBackupInfo,
             isLoadingInspect = uiState.isLoadingInspect,
             webUiUrl = selected.resolveWebUiUrl(uiState.serverConfig.normalizedBaseUrl),
             isBusy = selected.id in uiState.busyServiceIds,
             onDismiss = viewModel::dismissServiceDetail,
             onStart = { viewModel.startService(selected.id) },
             onPause = { viewModel.pauseService(selected.id) },
+            onStop = { viewModel.stopService(selected.id) },
             onRestart = { viewModel.restartService(selected.id) },
-            onUpdate = { viewModel.updateService(selected.id) },
+            onUpdate = { viewModel.requestUpdateService(selected.id) },
+            onRestoreBackup = { viewModel.restoreServiceBackup(selected.id) },
             onViewFullLogs = { viewModel.openFullLogs(selected.id) },
             onOpenWebUi = openUrl
         )
@@ -362,6 +366,7 @@ fun ServerDashboardScreen(
 
     if (uiState.showHostToolsSheet) {
         HostToolsSheet(
+            server = uiState.server,
             processes = uiState.hostProcesses,
             toolsInfo = uiState.hostToolsInfo,
             isLoading = uiState.isLoadingHostTools,
@@ -408,6 +413,42 @@ fun ServerDashboardScreen(
             currentConfig = uiState.serverConfig,
             onDismiss = viewModel::dismissConfigSheet,
             onSave = viewModel::saveServerConfig
+        )
+    }
+
+    uiState.pendingBackupServiceId?.let { svcId ->
+        val info = uiState.pendingBackupInfo
+        val svcName = uiState.services.find { it.id == svcId }?.name ?: svcId
+        AlertDialog(
+            onDismissRequest = viewModel::dismissUpdateBackupDialog,
+            title = { Text("Update $svcName?") },
+            text = {
+                val estText = info?.let {
+                    String.format(
+                        java.util.Locale.US,
+                        "Config: %s\nEstimated size: %.0f MB • Free disk: %.1f GB",
+                        it.configPath,
+                        it.estimatedMb,
+                        it.freeGb
+                    )
+                } ?: "Would you like to back up /config before updating?"
+                Text(estText)
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.confirmUpdateWithBackup(createBackup = true) }) {
+                    Text("Backup & Update")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = viewModel::dismissUpdateBackupDialog) {
+                        Text("Cancel")
+                    }
+                    TextButton(onClick = { viewModel.confirmUpdateWithBackup(createBackup = false) }) {
+                        Text("Update Only")
+                    }
+                }
+            }
         )
     }
 }

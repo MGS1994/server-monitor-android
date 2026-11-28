@@ -42,6 +42,7 @@ fun ServiceCard(
     onClick: () -> Unit,
     onStartClick: () -> Unit,
     onPauseClick: () -> Unit,
+    onStopClick: () -> Unit,
     onUpdateClick: () -> Unit,
     onOpenWebUiClick: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -122,6 +123,26 @@ fun ServiceCard(
                 )
             }
 
+            if (service.netSummary.isNotBlank() || service.netInMbps > 0f || service.netOutMbps > 0f) {
+                Spacer(modifier = Modifier.height(3.dp))
+                val rateLabel = if (service.netInMbps > 0f || service.netOutMbps > 0f) {
+                    String.format(Locale.US, "↓%.2f ↑%.2f Mbps", service.netInMbps, service.netOutMbps)
+                } else {
+                    null
+                }
+                val netLine = listOfNotNull(
+                    rateLabel,
+                    service.netSummary.takeIf { it.isNotBlank() }?.let { "Total: $it" }
+                ).joinToString(" • ")
+                Text(
+                    text = "Net: $netLine",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             service.extraSummary?.let { extra ->
                 Spacer(modifier = Modifier.height(6.dp))
                 Surface(
@@ -169,8 +190,14 @@ fun ServiceCard(
                             contentDescription = "Pause",
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text("Pause")
+                    }
+                    OutlinedButton(
+                        onClick = onStopClick,
+                        enabled = !isBusy
+                    ) {
+                        Text("Stop")
                     }
                 } else {
                     FilledTonalButton(

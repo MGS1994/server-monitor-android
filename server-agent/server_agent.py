@@ -9,6 +9,7 @@ Usage:
 
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import glob
 import json
 import logging
 import os
@@ -51,6 +52,7 @@ _prev_cpu_sample = None
 
 _net_lock = threading.Lock()
 _prev_net_sample = None
+_prev_svc_net = {}
 
 _cache_lock = threading.Lock()
 _snapshot_cond = threading.Condition(_cache_lock)
@@ -155,6 +157,84 @@ def get_network_mbps():
         return 0.0, 0.0
 
 
+def get_disks_info():
+    disks = []
+    rc, out, _ = run_cmd(
+        ["df", "-B1", "-x", "tmpfs", "-x", "devtmpfs", "-x", "overlay", "-x", "squashfs", "-x", "efivarfs"],
+        timeout=5,
+    )
+    if rc == 0 and out:
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 6:
+                continue
+            fs = parts[0]
+            mount = parts[5]
+            if mount.startswith("/boot"):
+                continue
+            try:
+                total_gb = round(int(parts[1]) / (1024**3), 1)
+                used_gb = round(int(parts[2]) / (1024**3), 1)
+                free_gb = round(int(parts[3]) / (1024**3), 1)
+            except ValueError:
+                continue
+            is_local = fs.startswith("/dev/")
+            disks.append({
+                "mountPoint": mount,
+                "filesystem": fs,
+                "usedGb": used_gb,
+                "totalGb": total_gb,
+                "freeGb": free_gb,
+                "isLocal": is_local,
+            })
+
+    local_disks = [d for d in disks if d["isLocal"]]
+    if local_disks:
+        comb_used = round(sum(d["usedGb"] for d in local_disks), 1)
+        comb_total = round(sum(d["totalGb"] for d in local_disks), 1)
+        comb_free = round(sum(d["freeGb"] for d in local_disks), 1)
+    else:
+        disk = shutil.disk_usage("/")
+        comb_total = round(disk.total / (1024**3), 1)
+        comb_used = round(disk.used / (1024**3), 1)
+        comb_free = round(disk.free / (1024**3), 1)
+    return comb_used, comb_total, comb_free, disks
+
+
+def get_cpu_info():
+    model = ""
+    try:
+        with open("/proc/cpuinfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    key = k.strip().lower()
+                    if key in ("model name", "hardware", "processor") and v.strip():
+                        val = v.strip()
+                        if not val.isdigit():
+                            model = val
+                            break
+    except Exception:
+        pass
+    cores = os.cpu_count() or 1
+    arch = platform.machine() or ""
+    temp_c = None
+    try:
+        for path in sorted(glob.glob("/sys/class/thermal/thermal_zone*/temp")):
+            with open(path, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+            if raw:
+                val = float(raw)
+                if val > 1000:
+                    val /= 1000.0
+                if 5.0 <= val <= 125.0:
+                    temp_c = round(val, 1)
+                    break
+    except Exception:
+        pass
+    return model, cores, arch, temp_c
+
+
 def get_host_metrics():
     cpu_pct = get_cpu_percent()
     net_in_mbps, net_out_mbps = get_network_mbps()
@@ -173,9 +253,8 @@ def get_host_metrics():
     except Exception:
         pass
 
-    disk = shutil.disk_usage("/")
-    disk_total_gb = round(disk.total / (1024**3), 1)
-    disk_used_gb = round(disk.used / (1024**3), 1)
+    disk_used_gb, disk_total_gb, disk_free_gb, disks = get_disks_info()
+    cpu_model, cpu_cores, cpu_arch, cpu_temp_c = get_cpu_info()
 
     uptime_str = "—"
     try:
@@ -195,10 +274,16 @@ def get_host_metrics():
         "uptime": uptime_str,
         "health": "ONLINE",
         "cpuUsagePercent": cpu_pct,
+        "cpuModel": cpu_model,
+        "cpuCores": cpu_cores,
+        "cpuArch": cpu_arch,
+        "cpuTempC": cpu_temp_c,
         "memoryUsedGb": mem_used_gb,
         "memoryTotalGb": mem_total_gb,
         "diskUsedGb": disk_used_gb,
         "diskTotalGb": disk_total_gb,
+        "diskFreeGb": disk_free_gb,
+        "disks": disks,
         "networkInMbps": net_in_mbps,
         "networkOutMbps": net_out_mbps,
         "dockerDiskSummary": get_docker_disk_summary(),
@@ -219,21 +304,54 @@ def parse_mem_mb(mem_str):
     return int(val)
 
 
+def _parse_size_bytes(size_str):
+    m = re.match(r"([0-9.]+)\s*([KMGT]?i?B)", size_str.strip(), re.I)
+    if not m:
+        return 0
+    val = float(m.group(1))
+    unit = m.group(2).lower()
+    if unit.startswith("t"):
+        return int(val * (1024**4))
+    if unit.startswith("g"):
+        return int(val * (1024**3))
+    if unit.startswith("m"):
+        return int(val * (1024**2))
+    if unit.startswith("k"):
+        return int(val * 1024)
+    return int(val)
+
+
 def get_stats_map():
     rc, out, _ = run_cmd(
-        ["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"],
+        ["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}"],
         timeout=15,
     )
     stats = {}
     if rc != 0 or not out:
         return stats
+    now = time.time()
     for line in out.splitlines():
         parts = line.split("\t")
         if len(parts) >= 3:
             name = parts[0].strip()
             cpu = float(parts[1].replace("%", "").strip() or 0.0)
             mem_mb = parse_mem_mb(parts[2])
-            stats[name] = (cpu, mem_mb)
+            net_raw = parts[3].strip() if len(parts) > 3 else ""
+            net_in_mbps, net_out_mbps = 0.0, 0.0
+            net_summary = ""
+            if "/" in net_raw:
+                rx_str, tx_str = net_raw.split("/", 1)
+                rx_b = _parse_size_bytes(rx_str)
+                tx_b = _parse_size_bytes(tx_str)
+                net_summary = f"{rx_str.strip()} ↓ / {tx_str.strip()} ↑"
+                prev = _prev_svc_net.get(name)
+                _prev_svc_net[name] = (now, rx_b, tx_b)
+                if prev is not None:
+                    dt = now - prev[0]
+                    if dt > 0.1:
+                        net_in_mbps = round((max(0, rx_b - prev[1]) * 8.0) / (dt * 1_000_000.0), 2)
+                        net_out_mbps = round((max(0, tx_b - prev[2]) * 8.0) / (dt * 1_000_000.0), 2)
+            stats[name] = (cpu, mem_mb, net_in_mbps, net_out_mbps, net_summary)
     return stats
 
 
@@ -257,6 +375,16 @@ def map_status(raw_status):
 
 
 def extract_first_host_port(ports_str):
+    tcp_mappings = re.findall(r":(\d+)->(\d+)/tcp", ports_str)
+    if tcp_mappings:
+        preferred_cports = {"80", "8080", "8096", "8989", "9696", "3001", "8190"}
+        for host_p, cont_p in tcp_mappings:
+            if cont_p in preferred_cports:
+                return int(host_p)
+        for host_p, cont_p in tcp_mappings:
+            if host_p not in ("53", "67", "123") and cont_p not in ("53", "67", "123"):
+                return int(host_p)
+        return int(tcp_mappings[0][0])
     m = re.search(r":(\d+)->", ports_str)
     if m:
         return int(m.group(1))
@@ -372,7 +500,7 @@ def get_services(include_logs=True):
         tag = image.split(":")[-1] if ":" in image else "latest"
         current_ver, local_img_id = get_container_version_and_digest(name, tag)
         available_update = check_image_update(image, tag, local_img_id)
-        cpu, mem_mb = stats_map.get(name, (0.0, 0))
+        cpu, mem_mb, net_in_mbps, net_out_mbps, net_summary = stats_map.get(name, (0.0, 0, 0.0, 0.0, ""))
         health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", raw_status)
         health_note = health_match.group(1) if health_match else None
         mapped_status = map_status(raw_status)
@@ -391,6 +519,9 @@ def get_services(include_logs=True):
             "pid": None,
             "cpuPercent": cpu,
             "memoryMb": mem_mb,
+            "netInMbps": net_in_mbps,
+            "netOutMbps": net_out_mbps,
+            "netSummary": net_summary,
             "uptime": raw_status,
             "recentLogs": get_logs(name, tail=5) if include_logs else [],
         }
@@ -512,6 +643,85 @@ def _background_collector():
 
 
 _SENSITIVE_ENV_RE = re.compile(r"(PASS|PWD|TOKEN|SECRET|KEY|AUTH|CREDENTIAL)", re.I)
+
+
+_BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backups")
+
+
+def _find_config_mount(service_id):
+    rc, out, _ = run_cmd(["docker", "inspect", service_id], timeout=5)
+    if rc != 0 or not out:
+        return None
+    data = json.loads(out)
+    if not data:
+        return None
+    mounts = data[0].get("Mounts") or []
+    # Prefer /config bind mount, otherwise first writable bind mount under /home, /mnt, /opt, or /srv
+    for m in mounts:
+        if m.get("Type") == "bind" and m.get("Destination") == "/config" and m.get("Source"):
+            return m["Source"]
+    for m in mounts:
+        src = m.get("Source") or ""
+        if m.get("Type") == "bind" and m.get("RW", True) and src.startswith(("/home/", "/mnt/", "/opt/", "/srv/")):
+            return src
+    return None
+
+
+def _get_service_backup_info(service_id):
+    config_path = _find_config_mount(service_id)
+    est_mb = 0.0
+    if config_path and os.path.isdir(config_path):
+        rc, out, _ = run_cmd(["du", "-sm", config_path], timeout=8)
+        if rc == 0 and out:
+            try:
+                est_mb = float(out.split()[0])
+            except ValueError:
+                est_mb = 0.0
+    os.makedirs(_BACKUP_DIR, exist_ok=True)
+    free_gb = round(shutil.disk_usage(_BACKUP_DIR).free / (1024**3), 1)
+    backup_file = os.path.join(_BACKUP_DIR, f"{service_id}-latest.tar.gz")
+    has_backup = os.path.isfile(backup_file)
+    backup_ts = None
+    backup_mb = 0.0
+    if has_backup:
+        st = os.stat(backup_file)
+        backup_mb = round(st.st_size / (1024 * 1024), 1)
+        backup_ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
+    return {
+        "hasConfig": bool(config_path and os.path.isdir(config_path)),
+        "configPath": config_path or "",
+        "estimatedMb": est_mb,
+        "freeGb": free_gb,
+        "hasBackup": has_backup,
+        "backupTimestamp": backup_ts,
+        "backupSizeMb": backup_mb,
+    }
+
+
+def _create_service_backup(service_id):
+    config_path = _find_config_mount(service_id)
+    if not config_path or not os.path.isdir(config_path):
+        raise RuntimeError(f"No writable config directory found for {service_id}")
+    os.makedirs(_BACKUP_DIR, exist_ok=True)
+    backup_file = os.path.join(_BACKUP_DIR, f"{service_id}-latest.tar.gz")
+    rc, _, err = run_cmd(["tar", "-czf", backup_file, "-C", config_path, "."], timeout=180)
+    if rc != 0:
+        raise RuntimeError(err or "tar backup failed")
+    return backup_file
+
+
+def _restore_service_backup(service_id):
+    config_path = _find_config_mount(service_id)
+    backup_file = os.path.join(_BACKUP_DIR, f"{service_id}-latest.tar.gz")
+    if not os.path.isfile(backup_file):
+        raise LookupError(f"No backup found for {service_id}")
+    if not config_path or not os.path.isdir(config_path):
+        raise RuntimeError(f"Config directory not found for {service_id}")
+    run_cmd(["docker", "stop", service_id], timeout=45)
+    rc, _, err = run_cmd(["tar", "-xzf", backup_file, "-C", config_path], timeout=180)
+    run_cmd(["docker", "start", service_id], timeout=30)
+    if rc != 0:
+        raise RuntimeError(err or "tar restore failed")
 
 
 def get_container_inspect(service_id):
@@ -649,11 +859,62 @@ class AgentHandler(BaseHTTPRequestHandler):
                 _, df_out, _ = run_cmd(["df", "-h", "--output=source,size,used,avail,pcent,target"], timeout=5)
                 _, free_out, _ = run_cmd(["free", "-h"], timeout=5)
                 ts_rc, ts_out, ts_err = run_cmd(["tailscale", "status"], timeout=5)
+
+                mem_used_mb, mem_total_mb, swap_used_mb, swap_total_mb = 0, 0, 0, 0
+                try:
+                    info = {}
+                    with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                        for line in f:
+                            k, v = line.split(":", 1)
+                            info[k.strip()] = int(v.strip().split()[0])
+                    mt = info.get("MemTotal", 0)
+                    ma = info.get("MemAvailable", info.get("MemFree", 0))
+                    st = info.get("SwapTotal", 0)
+                    sf = info.get("SwapFree", 0)
+                    mem_total_mb = mt // 1024
+                    mem_used_mb = max(0, mt - ma) // 1024
+                    swap_total_mb = st // 1024
+                    swap_used_mb = max(0, st - sf) // 1024
+                except Exception:
+                    pass
+
+                ts_online = ts_rc == 0
+                ts_ip = ""
+                ts_peers = []
+                if ts_online and ts_out:
+                    for idx, tline in enumerate(ts_out.splitlines()):
+                        tparts = tline.split()
+                        if len(tparts) >= 2 and re.match(r"^\d+\.\d+\.\d+\.\d+$", tparts[0]):
+                            if idx == 0:
+                                ts_ip = tparts[0]
+                            else:
+                                ts_peers.append(f"{tparts[1]} ({tparts[0]})")
+
                 return self._send_json(200, {
                     "diskDf": df_out,
                     "memoryFree": free_out,
                     "tailscaleStatus": ts_out if ts_rc == 0 else (ts_err or "tailscale not available"),
+                    "memUsedMb": mem_used_mb,
+                    "memTotalMb": mem_total_mb,
+                    "swapUsedMb": swap_used_mb,
+                    "swapTotalMb": swap_total_mb,
+                    "tailscaleOnline": ts_online,
+                    "tailscaleIp": ts_ip,
+                    "tailscalePeers": ts_peers[:8],
                 })
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m_backup_info = re.match(r"^/api/services/([^/]+)/backup-info$", path)
+        if m_backup_info:
+            service_id = m_backup_info.group(1)
+            try:
+                validate_service_id(service_id)
+                return self._send_json(200, _get_service_backup_info(service_id))
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
@@ -692,7 +953,9 @@ class AgentHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._authorized():
             return self._send_json(401, {"error": "Unauthorized"})
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        qs = parse_qs(parsed.query)
 
         if path == "/api/docker/prune":
             try:
@@ -707,7 +970,7 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
-        m = re.match(r"^/api/services/([^/]+)/(start|pause|restart|update)$", path)
+        m = re.match(r"^/api/services/([^/]+)/(start|pause|stop|restart|update|restore)$", path)
         if not m:
             return self._send_json(404, {"error": "Not found"})
 
@@ -733,11 +996,19 @@ class AgentHandler(BaseHTTPRequestHandler):
                 rc, _, err = run_cmd(["docker", "pause", service_id], timeout=30)
                 if rc != 0:
                     return self._send_json(500, {"error": err or "Pause failed"})
+            elif action == "stop":
+                rc, _, err = run_cmd(["docker", "stop", service_id], timeout=45)
+                if rc != 0:
+                    return self._send_json(500, {"error": err or "Stop failed"})
             elif action == "restart":
                 rc, _, err = run_cmd(["docker", "restart", service_id], timeout=45)
                 if rc != 0:
                     return self._send_json(500, {"error": err or "Restart failed"})
+            elif action == "restore":
+                _restore_service_backup(service_id)
             elif action == "update":
+                if qs.get("backup", ["false"])[0].lower() in ("1", "true", "yes"):
+                    _create_service_backup(service_id)
                 rc, labels_json, err = run_cmd(
                     ["docker", "inspect", "-f", "{{json .Config.Labels}}", service_id]
                 )

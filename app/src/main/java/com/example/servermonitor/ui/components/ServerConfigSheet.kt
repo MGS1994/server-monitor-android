@@ -16,14 +16,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,15 +34,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.servermonitor.data.repository.ServerConfig
 import com.example.servermonitor.data.repository.ServerProfile
+import com.example.servermonitor.data.updater.AppReleaseInfo
+import com.example.servermonitor.data.updater.AppUpdater
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,6 +63,14 @@ fun ServerConfigSheet(
     var profiles by remember(currentConfig) { mutableStateOf(currentConfig.profiles) }
     var activeProfileId by remember(currentConfig) { mutableStateOf(currentConfig.activeProfileId) }
     var profileName by remember { mutableStateOf("") }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentAppVersion = remember { AppUpdater.currentVersionName(context) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var releaseInfo by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
 
     val trimmedUrl = baseUrl.trim().trimEnd('/')
     val normalizedUrl = if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
@@ -238,6 +254,98 @@ fun ServerConfigSheet(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Connect")
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "App Updates",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Installed: v$currentAppVersion",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    enabled = !isCheckingUpdate && !isDownloadingUpdate,
+                    onClick = {
+                        isCheckingUpdate = true
+                        updateStatusText = null
+                        scope.launch {
+                            AppUpdater.checkForUpdate(context)
+                                .onSuccess { info ->
+                                    releaseInfo = info
+                                    updateStatusText = if (info.isNewer) {
+                                        "v${info.latestVersion} is available!"
+                                    } else {
+                                        "You are on the latest version."
+                                    }
+                                }
+                                .onFailure { err ->
+                                    updateStatusText = err.message ?: "Update check failed"
+                                }
+                            isCheckingUpdate = false
+                        }
+                    }
+                ) {
+                    if (isCheckingUpdate) {
+                        CircularProgressIndicator(modifier = Modifier.height(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Check for Update")
+                    }
+                }
+            }
+
+            updateStatusText?.let { msg ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(text = msg, style = MaterialTheme.typography.bodySmall)
+                        val info = releaseInfo
+                        if (info != null && info.isNewer) {
+                            if (info.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = info.releaseNotes.take(300),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                enabled = !isDownloadingUpdate,
+                                onClick = {
+                                    isDownloadingUpdate = true
+                                    scope.launch {
+                                        AppUpdater.downloadAndInstall(context, info.downloadUrl)
+                                            .onFailure { err ->
+                                                updateStatusText = err.message ?: "Download failed"
+                                            }
+                                        isDownloadingUpdate = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    if (isDownloadingUpdate) "Downloading APK..."
+                                    else "Download & Install v${info.latestVersion}"
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

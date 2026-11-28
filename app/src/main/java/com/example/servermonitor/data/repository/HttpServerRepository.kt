@@ -133,6 +133,13 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun stopService(serviceId: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/stop")
+            parseService(json)
+        }
+    }
+
     override suspend fun restartService(serviceId: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
         runCatching {
             val json = requestJson("POST", "$baseUrl/api/services/$serviceId/restart", readTimeoutSec = 45)
@@ -140,9 +147,33 @@ class HttpServerRepository(
         }
     }
 
-    override suspend fun updateService(serviceId: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
+    override suspend fun updateService(serviceId: String, createBackup: Boolean): Result<ServiceInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/update", readTimeoutSec = 180)
+            val query = if (createBackup) "?backup=true" else ""
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/update$query", readTimeoutSec = 240)
+            parseService(json)
+        }
+    }
+
+    override suspend fun fetchBackupInfo(serviceId: String): Result<com.example.servermonitor.data.model.ServiceBackupInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("GET", "$baseUrl/api/services/$serviceId/backup-info")
+            val ts = json.optString("backupTimestamp", "").takeIf { it.isNotBlank() && it != "null" }
+            com.example.servermonitor.data.model.ServiceBackupInfo(
+                hasConfig = json.optBoolean("hasConfig", false),
+                configPath = json.optString("configPath", ""),
+                estimatedMb = json.optDouble("estimatedMb", 0.0).toFloat(),
+                freeGb = json.optDouble("freeGb", 0.0).toFloat(),
+                hasBackup = json.optBoolean("hasBackup", false),
+                backupTimestamp = ts,
+                backupSizeMb = json.optDouble("backupSizeMb", 0.0).toFloat()
+            )
+        }
+    }
+
+    override suspend fun restoreServiceBackup(serviceId: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/restore", readTimeoutSec = 240)
             parseService(json)
         }
     }
@@ -189,10 +220,25 @@ class HttpServerRepository(
     override suspend fun fetchHostTools(): Result<HostToolsInfo> = withContext(Dispatchers.IO) {
         runCatching {
             val json = requestJson("GET", "$baseUrl/api/host/tools")
+            val peersArr = json.optJSONArray("tailscalePeers")
+            val peers = buildList {
+                if (peersArr != null) {
+                    for (i in 0 until peersArr.length()) {
+                        add(peersArr.optString(i))
+                    }
+                }
+            }
             HostToolsInfo(
                 diskDf = json.optString("diskDf", ""),
                 memoryFree = json.optString("memoryFree", ""),
-                tailscaleStatus = json.optString("tailscaleStatus", "")
+                tailscaleStatus = json.optString("tailscaleStatus", ""),
+                memUsedMb = json.optInt("memUsedMb", 0),
+                memTotalMb = json.optInt("memTotalMb", 0),
+                swapUsedMb = json.optInt("swapUsedMb", 0),
+                swapTotalMb = json.optInt("swapTotalMb", 0),
+                tailscaleOnline = json.optBoolean("tailscaleOnline", false),
+                tailscaleIp = json.optString("tailscaleIp", ""),
+                tailscalePeers = peers
             )
         }
     }
@@ -278,6 +324,25 @@ class HttpServerRepository(
         val dockerSummary = srv.optString("dockerDiskSummary", "")
             .takeIf { it.isNotBlank() && it != "null" }
 
+        val disksArray = srv.optJSONArray("disks")
+        val disks = buildList {
+            if (disksArray != null) {
+                for (i in 0 until disksArray.length()) {
+                    val d = disksArray.optJSONObject(i) ?: continue
+                    add(
+                        com.example.servermonitor.data.model.DiskInfo(
+                            mountPoint = d.optString("mountPoint", "/"),
+                            filesystem = d.optString("filesystem", ""),
+                            usedGb = d.optDouble("usedGb", 0.0).toFloat(),
+                            totalGb = d.optDouble("totalGb", 0.0).toFloat(),
+                            freeGb = d.optDouble("freeGb", 0.0).toFloat(),
+                            isLocal = d.optBoolean("isLocal", true)
+                        )
+                    )
+                }
+            }
+        }
+
         val serverStatus = ServerStatus(
             name = srv.optString("name", "Server"),
             host = srv.optString("host", baseUrl),
@@ -285,10 +350,16 @@ class HttpServerRepository(
             uptime = srv.optString("uptime", "—"),
             health = parseHealth(srv.optString("health", "ONLINE")),
             cpuUsagePercent = srv.optDouble("cpuUsagePercent", srv.optDouble("cpu", 0.0)).toFloat(),
+            cpuModel = srv.optString("cpuModel", ""),
+            cpuCores = srv.optInt("cpuCores", 0),
+            cpuArch = srv.optString("cpuArch", ""),
+            cpuTempC = if (srv.has("cpuTempC") && !srv.isNull("cpuTempC")) srv.optDouble("cpuTempC").toFloat() else null,
             memoryUsedGb = srv.optDouble("memoryUsedGb", 0.0).toFloat(),
             memoryTotalGb = srv.optDouble("memoryTotalGb", 1.0).toFloat(),
             diskUsedGb = srv.optDouble("diskUsedGb", 0.0).toFloat(),
             diskTotalGb = srv.optDouble("diskTotalGb", 1.0).toFloat(),
+            diskFreeGb = srv.optDouble("diskFreeGb", 0.0).toFloat(),
+            disks = disks,
             networkInMbps = srv.optDouble("networkInMbps", 0.0).toFloat(),
             networkOutMbps = srv.optDouble("networkOutMbps", 0.0).toFloat(),
             dockerDiskSummary = dockerSummary,
@@ -337,6 +408,9 @@ class HttpServerRepository(
             pid = pidVal,
             cpuPercent = obj.optDouble("cpuPercent", obj.optDouble("cpu", 0.0)).toFloat(),
             memoryMb = obj.optInt("memoryMb", 0),
+            netInMbps = obj.optDouble("netInMbps", 0.0).toFloat(),
+            netOutMbps = obj.optDouble("netOutMbps", 0.0).toFloat(),
+            netSummary = obj.optString("netSummary", ""),
             uptime = obj.optString("uptime", "—"),
             recentLogs = logs
         )
