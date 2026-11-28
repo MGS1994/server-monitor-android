@@ -1058,6 +1058,13 @@ class AgentHandler(BaseHTTPRequestHandler):
                 compose_files = labels.get("com.docker.compose.project.config_files")
                 compose_service = labels.get("com.docker.compose.service")
 
+                rc_img, cur_img, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
+                cur_img = cur_img.strip() if rc_img == 0 else ""
+                cur_tag = cur_img.rsplit(":", 1)[-1] if ":" in cur_img else "latest"
+                with _update_check_lock:
+                    cached_upd = _update_cache.get(cur_img)
+                target_new_tag = cached_upd[1] if cached_upd else None
+
                 compose_ok = False
                 cfg_list = [c.strip() for c in (compose_files or "").split(",") if c.strip()]
                 can_read_compose = bool(
@@ -1066,6 +1073,34 @@ class AgentHandler(BaseHTTPRequestHandler):
                     and os.access(compose_dir, os.R_OK | os.X_OK)
                     and all(os.access(cfg, os.R_OK) for cfg in cfg_list)
                 )
+
+                if cur_tag != "latest" and target_new_tag and target_new_tag != "new-image":
+                    updated_cfg = False
+                    if can_read_compose:
+                        img_repo = cur_img.rsplit(":", 1)[0]
+                        for cfg in cfg_list:
+                            if os.access(cfg, os.W_OK):
+                                with open(cfg, "r", encoding="utf-8") as f:
+                                    content = f.read()
+                                new_content, count = re.subn(
+                                    rf"({re.escape(img_repo)}:){re.escape(cur_tag)}\b",
+                                    rf"\g<1>{target_new_tag}",
+                                    content,
+                                )
+                                if count > 0:
+                                    with open(cfg, "w", encoding="utf-8") as f:
+                                        f.write(new_content)
+                                    updated_cfg = True
+                    if not updated_cfg:
+                        return self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    f"Pinned tag ({cur_tag} -> {target_new_tag}) is in a root/CasaOS-managed "
+                                    f"compose file. Update it in CasaOS or switch the tag to :latest."
+                                )
+                            },
+                        )
 
                 if can_read_compose:
                     base_cmd = ["docker", "compose"]
@@ -1096,8 +1131,11 @@ class AgentHandler(BaseHTTPRequestHandler):
                         return self._send_json(500, {"error": err or "Watchtower update failed"})
 
                 # Clear cached update status for this container's image after update
-                rc_img, cur_img, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
-                if rc_img == 0 and cur_img:
+                rc_img2, new_img, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
+                if rc_img2 == 0 and new_img:
+                    with _update_check_lock:
+                        _update_cache[new_img.strip()] = (time.time(), None)
+                if cur_img:
                     with _update_check_lock:
                         _update_cache[cur_img] = (time.time(), None)
 
