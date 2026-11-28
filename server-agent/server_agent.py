@@ -688,26 +688,42 @@ class AgentHandler(BaseHTTPRequestHandler):
                 compose_files = labels.get("com.docker.compose.project.config_files")
                 compose_service = labels.get("com.docker.compose.service")
 
-                if compose_dir and compose_service:
+                compose_ok = False
+                cfg_list = [c.strip() for c in (compose_files or "").split(",") if c.strip()]
+                can_read_compose = bool(
+                    compose_dir
+                    and compose_service
+                    and os.access(compose_dir, os.R_OK | os.X_OK)
+                    and all(os.access(cfg, os.R_OK) for cfg in cfg_list)
+                )
+
+                if can_read_compose:
                     base_cmd = ["docker", "compose"]
-                    if compose_files:
-                        for cfg in compose_files.split(","):
-                            cfg = cfg.strip()
-                            if cfg:
-                                base_cmd.extend(["-f", cfg])
-                    rc, _, err = run_cmd(base_cmd + ["pull", compose_service], timeout=180, cwd=compose_dir)
+                    for cfg in cfg_list:
+                        base_cmd.extend(["-f", cfg])
+                    rc1, _, _ = run_cmd(base_cmd + ["pull", compose_service], timeout=180, cwd=compose_dir)
+                    if rc1 == 0:
+                        rc2, _, _ = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=120, cwd=compose_dir)
+                        compose_ok = (rc2 == 0)
+
+                if not compose_ok:
+                    logger.info("Using Watchtower one-shot update for %s", service_id)
+                    rc, _, err = run_cmd(
+                        [
+                            "docker",
+                            "run",
+                            "--rm",
+                            "-v",
+                            "/var/run/docker.sock:/var/run/docker.sock",
+                            "containrrr/watchtower",
+                            "--run-once",
+                            "--cleanup",
+                            service_id,
+                        ],
+                        timeout=180,
+                    )
                     if rc != 0:
-                        return self._send_json(500, {"error": err or "Compose pull failed"})
-                    rc, _, err = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=120, cwd=compose_dir)
-                    if rc != 0:
-                        return self._send_json(500, {"error": err or "Compose up failed"})
-                else:
-                    rc, img, err = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
-                    if rc != 0 or not img:
-                        return self._send_json(500, {"error": err or "Inspect failed"})
-                    rc, _, err = run_cmd(["docker", "pull", img], timeout=180)
-                    if rc != 0:
-                        return self._send_json(500, {"error": err or "Pull failed"})
+                        return self._send_json(500, {"error": err or "Watchtower update failed"})
 
                 # Clear cached update status for this container's image after update
                 rc_img, cur_img, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
