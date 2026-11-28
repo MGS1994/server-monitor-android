@@ -441,32 +441,70 @@ def get_container_version_and_digest(name, fallback_tag):
     return (clean or fallback_tag), image_id
 
 
-def check_image_update(image, tag, local_image_id):
-    if tag != "latest":
+_SEMVER_TAG_RE = re.compile(r"^v?(\d+(?:\.\d+){0,2})$")
+
+
+def _parse_semver_tuple(tag_str):
+    m = _SEMVER_TAG_RE.match(tag_str.strip())
+    if not m:
         return None
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def _check_dockerhub_newer_tag(image_no_tag, current_tag):
+    cur_ver = _parse_semver_tuple(current_tag)
+    if not cur_ver:
+        return None
+    # Skip non-DockerHub registries (e.g. ghcr.io/..., lscr.io/...)
+    first_seg = image_no_tag.split("/", 1)[0]
+    if "/" in image_no_tag and ("." in first_seg or ":" in first_seg or first_seg == "localhost"):
+        return None
+    repo = image_no_tag if "/" in image_no_tag else f"library/{image_no_tag}"
+    url = f"https://hub.docker.com/v2/repositories/{repo}/tags?page_size=50&ordering=last_updated"
+    data = fetch_json_quick(url, timeout=4.0)
+    if not isinstance(data, dict):
+        return None
+    best_ver = cur_ver
+    best_name = None
+    for item in data.get("results") or []:
+        tname = (item.get("name") or "").strip()
+        cand = _parse_semver_tuple(tname)
+        if not cand or len(cand) != len(cur_ver):
+            continue
+        if cand > best_ver:
+            best_ver = cand
+            best_name = tname.lstrip("v")
+    return best_name
+
+
+def check_image_update(image, tag, local_image_id):
     now = time.time()
     with _update_check_lock:
         cached = _update_cache.get(image)
-        if cached and (now - cached[0]) < _UPDATE_CHECK_INTERVAL_SEC:
+        ttl = _UPDATE_CHECK_INTERVAL_SEC if tag == "latest" else 1800.0
+        if cached and (now - cached[0]) < ttl:
             return cached[1]
 
-    # Compare local RepoDigests with remote manifest digest
     available = None
     try:
-        rc1, local_digests, _ = run_cmd(
-            ["docker", "image", "inspect", "-f", "{{json .RepoDigests}}", local_image_id or image],
-            timeout=5,
-        )
-        rc2, manifest_out, _ = run_cmd(
-            ["docker", "manifest", "inspect", "-v", image],
-            timeout=10,
-        )
-        if rc1 == 0 and rc2 == 0 and manifest_out:
-            remote_digests = set(re.findall(r"sha256:[a-f0-9]{64}", manifest_out))
-            local_list = json.loads(local_digests or "[]") or []
-            local_hashes = {d.split("@")[-1] for d in local_list if "@" in d}
-            if remote_digests and local_hashes and local_hashes.isdisjoint(remote_digests):
-                available = "new-image"
+        if tag == "latest":
+            rc1, local_digests, _ = run_cmd(
+                ["docker", "image", "inspect", "-f", "{{json .RepoDigests}}", local_image_id or image],
+                timeout=5,
+            )
+            rc2, manifest_out, _ = run_cmd(
+                ["docker", "manifest", "inspect", "-v", image],
+                timeout=10,
+            )
+            if rc1 == 0 and rc2 == 0 and manifest_out:
+                remote_digests = set(re.findall(r"sha256:[a-f0-9]{64}", manifest_out))
+                local_list = json.loads(local_digests or "[]") or []
+                local_hashes = {d.split("@")[-1] for d in local_list if "@" in d}
+                if remote_digests and local_hashes and local_hashes.isdisjoint(remote_digests):
+                    available = "new-image"
+        else:
+            image_no_tag = image.rsplit(":", 1)[0] if ":" in image else image
+            available = _check_dockerhub_newer_tag(image_no_tag, tag)
     except Exception:
         available = None
 

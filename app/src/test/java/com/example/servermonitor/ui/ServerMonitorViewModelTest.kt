@@ -288,7 +288,8 @@ class ServerMonitorViewModelTest {
         val newConfig = ServerConfig(
             baseUrl = "http://192.168.1.99:8085",
             authToken = "secret-token",
-            useDemoMode = false
+            useDemoMode = false,
+            refreshIntervalSec = 10
         )
         vm.saveServerConfig(newConfig)
         advanceUntilIdle()

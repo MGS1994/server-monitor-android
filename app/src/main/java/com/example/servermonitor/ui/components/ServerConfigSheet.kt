@@ -60,6 +60,7 @@ fun ServerConfigSheet(
     var authToken by remember(currentConfig) { mutableStateOf(currentConfig.authToken) }
     var useDemoMode by remember(currentConfig) { mutableStateOf(currentConfig.useDemoMode) }
     var alertsEnabled by remember(currentConfig) { mutableStateOf(currentConfig.alertsEnabled) }
+    var refreshIntervalSec by remember(currentConfig) { mutableStateOf(currentConfig.refreshIntervalSec) }
     var profiles by remember(currentConfig) { mutableStateOf(currentConfig.profiles) }
     var activeProfileId by remember(currentConfig) { mutableStateOf(currentConfig.activeProfileId) }
     var profileName by remember { mutableStateOf("") }
@@ -228,6 +229,25 @@ fun ServerConfigSheet(
                 Switch(checked = alertsEnabled, onCheckedChange = { alertsEnabled = it })
             }
 
+            Text(
+                text = "Refresh Interval",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(2 to "2s", 5 to "5s", 10 to "10s", 30 to "30s", 60 to "1m").forEach { (sec, label) ->
+                    FilterChip(
+                        selected = refreshIntervalSec == sec,
+                        onClick = { refreshIntervalSec = sec },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(4.dp))
 
             Row(
@@ -246,7 +266,8 @@ fun ServerConfigSheet(
                                 useDemoMode = useDemoMode,
                                 profiles = profiles,
                                 activeProfileId = activeProfileId,
-                                alertsEnabled = alertsEnabled
+                                alertsEnabled = alertsEnabled,
+                                refreshIntervalSec = refreshIntervalSec
                             )
                         )
                     },

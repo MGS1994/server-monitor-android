@@ -147,12 +147,22 @@ class ServerMonitorViewModel(
         startRealtimeUpdates()
     }
 
+    private fun effectiveRefreshIntervalMs(): Long {
+        if (autoRefreshIntervalMs <= 0L) return 0L
+        return if (autoRefreshIntervalMs == 2_000L) {
+            (currentConfig.refreshIntervalSec.coerceAtLeast(2) * 1_000L)
+        } else {
+            autoRefreshIntervalMs
+        }
+    }
+
     private fun startRealtimeUpdates() {
         streamJob?.cancel()
-        if (autoRefreshIntervalMs <= 0L) return
+        val intervalMs = effectiveRefreshIntervalMs()
+        if (intervalMs <= 0L) return
 
         streamJob = viewModelScope.launch {
-            val sseFlow = repository.observeSnapshots()
+            val sseFlow = if (intervalMs <= 2_000L) repository.observeSnapshots() else null
             if (sseFlow != null) {
                 while (isActive) {
                     var receivedAny = false
@@ -174,7 +184,7 @@ class ServerMonitorViewModel(
                     val waitMs = if (_uiState.value.connectionError != null) {
                         reconnectBackoffMs
                     } else {
-                        autoRefreshIntervalMs
+                        effectiveRefreshIntervalMs().coerceAtLeast(2_000L)
                     }
                     delay(waitMs)
                     val state = _uiState.value

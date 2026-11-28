@@ -21,7 +21,8 @@ data class ServerConfig(
     val useDemoMode: Boolean = true,
     val profiles: List<ServerProfile> = emptyList(),
     val activeProfileId: String? = null,
-    val alertsEnabled: Boolean = true
+    val alertsEnabled: Boolean = true,
+    val refreshIntervalSec: Int = 2
 ) {
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
@@ -97,7 +98,8 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             useDemoMode = source.getBoolean(KEY_DEMO_MODE, true),
             profiles = profiles,
             activeProfileId = source.getString(KEY_ACTIVE_PROFILE_ID, null),
-            alertsEnabled = source.getBoolean(KEY_ALERTS_ENABLED, true)
+            alertsEnabled = source.getBoolean(KEY_ALERTS_ENABLED, true),
+            refreshIntervalSec = source.getInt(KEY_REFRESH_INTERVAL_SEC, 2).coerceIn(2, 60)
         )
     }
 
@@ -121,6 +123,7 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             .putString(KEY_PROFILES, arr.toString())
             .putString(KEY_ACTIVE_PROFILE_ID, config.activeProfileId)
             .putBoolean(KEY_ALERTS_ENABLED, config.alertsEnabled)
+            .putInt(KEY_REFRESH_INTERVAL_SEC, config.refreshIntervalSec.coerceIn(2, 60))
             .apply()
     }
 
@@ -133,5 +136,6 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
         const val KEY_PROFILES = "server_profiles"
         const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
         const val KEY_ALERTS_ENABLED = "alerts_enabled"
+        const val KEY_REFRESH_INTERVAL_SEC = "refresh_interval_sec"
     }
 }
