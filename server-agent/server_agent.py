@@ -511,6 +511,52 @@ def _background_collector():
         time.sleep(2.0)
 
 
+_SENSITIVE_ENV_RE = re.compile(r"(PASS|PWD|TOKEN|SECRET|KEY|AUTH|CREDENTIAL)", re.I)
+
+
+def get_container_inspect(service_id):
+    rc, out, err = run_cmd(["docker", "inspect", service_id], timeout=5)
+    if rc != 0 or not out:
+        raise RuntimeError(err or "docker inspect failed")
+    data = json.loads(out)
+    if not data:
+        raise LookupError(f"Container not found: {service_id}")
+    c = data[0]
+
+    mounts = [
+        {
+            "source": m.get("Source", ""),
+            "destination": m.get("Destination", ""),
+            "rw": bool(m.get("RW", True)),
+        }
+        for m in (c.get("Mounts") or [])
+    ]
+
+    nets_dict = (c.get("NetworkSettings") or {}).get("Networks") or {}
+    networks = [
+        {
+            "name": net_name,
+            "ip": net_info.get("IPAddress", "") or "",
+        }
+        for net_name, net_info in nets_dict.items()
+    ]
+
+    env_list = []
+    for entry in (c.get("Config") or {}).get("Env") or []:
+        if "=" in entry:
+            k, v = entry.split("=", 1)
+        else:
+            k, v = entry, ""
+        masked = "••••••" if _SENSITIVE_ENV_RE.search(k) else v
+        env_list.append({"key": k, "value": masked})
+
+    return {
+        "mounts": mounts,
+        "networks": networks,
+        "env": env_list,
+    }
+
+
 class AgentHandler(BaseHTTPRequestHandler):
     def _send_json(self, code, payload):
         body = json.dumps(payload).encode("utf-8")
@@ -609,6 +655,20 @@ class AgentHandler(BaseHTTPRequestHandler):
                     "tailscaleStatus": ts_out if ts_rc == 0 else (ts_err or "tailscale not available"),
                 })
             except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m_inspect = re.match(r"^/api/services/([^/]+)/inspect$", path)
+        if m_inspect:
+            service_id = m_inspect.group(1)
+            try:
+                validate_service_id(service_id)
+                return self._send_json(200, get_container_inspect(service_id))
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                logger.exception("Failed to inspect %s", service_id)
                 return self._send_json(500, {"error": str(e)})
 
         m = re.match(r"^/api/services/([^/]+)/logs$", path)

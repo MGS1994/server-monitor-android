@@ -1,5 +1,9 @@
 package com.example.servermonitor.data.repository
 
+import com.example.servermonitor.data.model.ContainerEnvVar
+import com.example.servermonitor.data.model.ContainerInspectInfo
+import com.example.servermonitor.data.model.ContainerMount
+import com.example.servermonitor.data.model.ContainerNetwork
 import com.example.servermonitor.data.model.HistoryRange
 import com.example.servermonitor.data.model.HostProcess
 import com.example.servermonitor.data.model.HostToolsInfo
@@ -25,6 +29,7 @@ interface ServerRepository {
     suspend fun pruneDockerImages(): Result<String>
     suspend fun fetchHostProcesses(): Result<List<HostProcess>>
     suspend fun fetchHostTools(): Result<HostToolsInfo>
+    suspend fun inspectService(serviceId: String): Result<ContainerInspectInfo>
 }
 
 class FakeServerRepository(
@@ -349,5 +354,24 @@ class FakeServerRepository(
             )
         }
         return Result.success(samples)
+    }
+
+    override suspend fun inspectService(serviceId: String): Result<ContainerInspectInfo> {
+        delay(simulatedLatencyMs)
+        return Result.success(
+            ContainerInspectInfo(
+                mounts = listOf(
+                    ContainerMount("/var/lib/casaos/apps/$serviceId/config", "/config", true),
+                    ContainerMount("/mnt/media", "/media", false)
+                ),
+                networks = listOf(ContainerNetwork("homelab_default", "172.18.0.5")),
+                env = listOf(
+                    ContainerEnvVar("PUID", "1000"),
+                    ContainerEnvVar("PGID", "1000"),
+                    ContainerEnvVar("TZ", "America/New_York"),
+                    ContainerEnvVar("API_TOKEN", "••••••")
+                )
+            )
+        )
     }
 }

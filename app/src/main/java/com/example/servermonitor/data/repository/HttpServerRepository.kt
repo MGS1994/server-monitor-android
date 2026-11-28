@@ -1,5 +1,9 @@
 package com.example.servermonitor.data.repository
 
+import com.example.servermonitor.data.model.ContainerEnvVar
+import com.example.servermonitor.data.model.ContainerInspectInfo
+import com.example.servermonitor.data.model.ContainerMount
+import com.example.servermonitor.data.model.ContainerNetwork
 import com.example.servermonitor.data.model.HistoryRange
 import com.example.servermonitor.data.model.HostProcess
 import com.example.servermonitor.data.model.HostToolsInfo
@@ -10,22 +14,37 @@ import com.example.servermonitor.data.model.ServerStatus
 import com.example.servermonitor.data.model.ServiceInfo
 import com.example.servermonitor.data.model.ServiceStatus
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.sse.EventSource
+import okhttp3.sse.EventSourceListener
+import okhttp3.sse.EventSources
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URI
+import java.util.concurrent.TimeUnit
 
 class HttpServerRepository(
     private val baseUrl: String,
     private val authToken: String = ""
 ) : ServerRepository {
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val sseClient: OkHttpClient = client.newBuilder()
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
 
     override suspend fun fetchSnapshot(): Result<ServerSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
@@ -34,39 +53,49 @@ class HttpServerRepository(
         }
     }
 
-    override fun observeSnapshots(): Flow<Result<ServerSnapshot>> = flow {
-        var connection: HttpURLConnection? = null
-        try {
-            connection = (URI("$baseUrl/api/events").toURL().openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 15_000
-                setRequestProperty("Accept", "text/event-stream")
-                if (authToken.isNotBlank()) {
-                    setRequestProperty("Authorization", "Bearer $authToken")
-                }
-            }
-            val code = connection.responseCode
-            if (code !in 200..299) {
-                throw IOException("SSE HTTP $code")
-            }
-            val reader = connection.inputStream.bufferedReader()
-            while (currentCoroutineContext().isActive) {
-                val line = reader.readLine() ?: break
-                if (line.startsWith("data:")) {
-                    val data = line.removePrefix("data:").trim()
-                    if (data.isNotEmpty()) {
-                        emit(runCatching { parseSnapshot(JSONObject(data)) })
-                    }
-                }
-            }
-            emit(Result.failure(IOException("SSE stream closed")))
-        } catch (t: Throwable) {
-            emit(Result.failure(t))
-        } finally {
-            connection?.disconnect()
+    override fun observeSnapshots(): Flow<Result<ServerSnapshot>> = callbackFlow {
+        val reqBuilder = Request.Builder()
+            .url("$baseUrl/api/events")
+            .header("Accept", "text/event-stream")
+        if (authToken.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $authToken")
         }
-    }.flowOn(Dispatchers.IO)
+
+        val listener = object : EventSourceListener() {
+            override fun onEvent(
+                eventSource: EventSource,
+                id: String?,
+                type: String?,
+                data: String
+            ) {
+                if (data.isNotBlank()) {
+                    trySend(runCatching { parseSnapshot(JSONObject(data)) })
+                }
+            }
+
+            override fun onClosed(eventSource: EventSource) {
+                trySend(Result.failure(IOException("SSE stream closed")))
+                close()
+            }
+
+            override fun onFailure(
+                eventSource: EventSource,
+                t: Throwable?,
+                response: Response?
+            ) {
+                val err = t ?: IOException("SSE HTTP ${response?.code ?: "error"}")
+                trySend(Result.failure(err))
+                close()
+            }
+        }
+
+        val eventSource = EventSources.createFactory(sseClient)
+            .newEventSource(reqBuilder.build(), listener)
+
+        awaitClose {
+            eventSource.cancel()
+        }
+    }
 
     override suspend fun fetchHistory(range: HistoryRange): Result<List<MetricsSample>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -106,14 +135,14 @@ class HttpServerRepository(
 
     override suspend fun restartService(serviceId: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/restart", readTimeoutMs = 45_000)
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/restart", readTimeoutSec = 45)
             parseService(json)
         }
     }
 
     override suspend fun updateService(serviceId: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/update", readTimeoutMs = 120_000)
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/update", readTimeoutSec = 180)
             parseService(json)
         }
     }
@@ -132,7 +161,7 @@ class HttpServerRepository(
 
     override suspend fun pruneDockerImages(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val json = requestJson("POST", "$baseUrl/api/docker/prune", readTimeoutMs = 60_000)
+            val json = requestJson("POST", "$baseUrl/api/docker/prune", readTimeoutSec = 60)
             json.optString("message", "Unused images pruned")
         }
     }
@@ -168,36 +197,79 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun inspectService(serviceId: String): Result<ContainerInspectInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("GET", "$baseUrl/api/services/$serviceId/inspect")
+            val mountsArr = json.optJSONArray("mounts") ?: JSONArray()
+            val mounts = buildList {
+                for (i in 0 until mountsArr.length()) {
+                    val m = mountsArr.getJSONObject(i)
+                    add(
+                        ContainerMount(
+                            source = m.optString("source", ""),
+                            destination = m.optString("destination", ""),
+                            rw = m.optBoolean("rw", true)
+                        )
+                    )
+                }
+            }
+            val netsArr = json.optJSONArray("networks") ?: JSONArray()
+            val networks = buildList {
+                for (i in 0 until netsArr.length()) {
+                    val n = netsArr.getJSONObject(i)
+                    add(
+                        ContainerNetwork(
+                            name = n.optString("name", ""),
+                            ip = n.optString("ip", "")
+                        )
+                    )
+                }
+            }
+            val envArr = json.optJSONArray("env") ?: JSONArray()
+            val env = buildList {
+                for (i in 0 until envArr.length()) {
+                    val e = envArr.getJSONObject(i)
+                    add(
+                        ContainerEnvVar(
+                            key = e.optString("key", ""),
+                            value = e.optString("value", "")
+                        )
+                    )
+                }
+            }
+            ContainerInspectInfo(mounts = mounts, networks = networks, env = env)
+        }
+    }
+
     private fun requestJson(
         method: String,
         urlString: String,
-        readTimeoutMs: Int = 10_000
+        readTimeoutSec: Long = 15L
     ): JSONObject {
-        val connection = (URI(urlString).toURL().openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 8000
-            readTimeout = readTimeoutMs
-            setRequestProperty("Accept", "application/json")
-            if (authToken.isNotBlank()) {
-                setRequestProperty("Authorization", "Bearer $authToken")
-            }
-            if (method == "POST") {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                outputStream.use { it.write("{}".toByteArray()) }
-            }
+        val callClient = if (readTimeoutSec == 15L) {
+            client
+        } else {
+            client.newBuilder().readTimeout(readTimeoutSec, TimeUnit.SECONDS).build()
         }
 
-        return try {
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                throw IOException("HTTP $code: ${body.ifBlank { connection.responseMessage }}")
+        val builder = Request.Builder()
+            .url(urlString)
+            .header("Accept", "application/json")
+        if (authToken.isNotBlank()) {
+            builder.header("Authorization", "Bearer $authToken")
+        }
+        if (method == "POST") {
+            builder.post("{}".toRequestBody("application/json".toMediaType()))
+        } else {
+            builder.get()
+        }
+
+        callClient.newCall(builder.build()).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException("HTTP ${response.code}: ${body.ifBlank { response.message }}")
             }
-            JSONObject(body.ifBlank { "{}" })
-        } finally {
-            connection.disconnect()
+            return JSONObject(body.ifBlank { "{}" })
         }
     }
 

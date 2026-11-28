@@ -1,5 +1,7 @@
 package com.example.servermonitor.data.model
 
+import androidx.compose.runtime.Immutable
+
 enum class ServerHealth {
     ONLINE,
     DEGRADED,
@@ -14,6 +16,7 @@ enum class ServiceStatus {
     ERROR
 }
 
+@Immutable
 data class ServerStatus(
     val name: String,
     val host: String,
@@ -37,6 +40,7 @@ data class ServerStatus(
         get() = if (diskTotalGb > 0f) (diskUsedGb / diskTotalGb).coerceIn(0f, 1f) else 0f
 }
 
+@Immutable
 data class ServiceInfo(
     val id: String,
     val name: String,
@@ -64,6 +68,7 @@ data class ServerSnapshot(
     val services: List<ServiceInfo>
 )
 
+@Immutable
 data class HostProcess(
     val pid: Int,
     val command: String,
@@ -71,10 +76,37 @@ data class HostProcess(
     val memoryPercent: Float
 )
 
+@Immutable
 data class HostToolsInfo(
     val diskDf: String,
     val memoryFree: String,
     val tailscaleStatus: String
+)
+
+@Immutable
+data class ContainerMount(
+    val source: String,
+    val destination: String,
+    val rw: Boolean
+)
+
+@Immutable
+data class ContainerNetwork(
+    val name: String,
+    val ip: String
+)
+
+@Immutable
+data class ContainerEnvVar(
+    val key: String,
+    val value: String
+)
+
+@Immutable
+data class ContainerInspectInfo(
+    val mounts: List<ContainerMount>,
+    val networks: List<ContainerNetwork>,
+    val env: List<ContainerEnvVar>
 )
 
 enum class HistoryRange(val label: String, val apiKey: String, val durationMs: Long) {
@@ -84,6 +116,7 @@ enum class HistoryRange(val label: String, val apiKey: String, val durationMs: L
     SEVEN_DAYS("7d", "7d", 7L * 86_400_000L)
 }
 
+@Immutable
 data class MetricsSample(
     val timestampMs: Long,
     val cpuPercent: Float,

@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.servermonitor.data.local.MetricsHistoryDao
 import com.example.servermonitor.data.local.MetricsHistoryDatabase
 import com.example.servermonitor.data.local.MetricsHistoryEntity
+import com.example.servermonitor.data.model.ContainerInspectInfo
 import com.example.servermonitor.data.model.HistoryRange
 import com.example.servermonitor.data.model.HostProcess
 import com.example.servermonitor.data.model.HostToolsInfo
@@ -71,7 +72,9 @@ data class ServerMonitorUiState(
     val showHostToolsSheet: Boolean = false,
     val hostProcesses: List<HostProcess> = emptyList(),
     val hostToolsInfo: HostToolsInfo? = null,
-    val isLoadingHostTools: Boolean = false
+    val isLoadingHostTools: Boolean = false,
+    val inspectInfo: ContainerInspectInfo? = null,
+    val isLoadingInspect: Boolean = false
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -128,6 +131,8 @@ class ServerMonitorViewModel(
     private var lastWidgetSyncMs = 0L
     private var reconnectBackoffMs = autoRefreshIntervalMs.coerceAtLeast(2_000L)
     private var streamJob: Job? = null
+    private var isScrolling = false
+    private var pendingSnapshot: ServerSnapshot? = null
 
     private val _uiState = MutableStateFlow(
         ServerMonitorUiState(serverConfig = currentConfig)
@@ -201,7 +206,21 @@ class ServerMonitorViewModel(
         }
     }
 
+    fun setScrolling(scrolling: Boolean) {
+        isScrolling = scrolling
+        if (!scrolling) {
+            pendingSnapshot?.let { snap ->
+                pendingSnapshot = null
+                applySnapshotSuccess(snap)
+            }
+        }
+    }
+
     private fun applySnapshotSuccess(snapshot: ServerSnapshot) {
+        if (isScrolling) {
+            pendingSnapshot = snapshot
+            return
+        }
         reconnectBackoffMs = autoRefreshIntervalMs.coerceAtLeast(2_000L)
         val banner = evaluateAlerts(snapshot)
         val now = System.currentTimeMillis()
@@ -568,11 +587,34 @@ class ServerMonitorViewModel(
     }
 
     fun selectService(serviceId: String) {
-        _uiState.update { it.copy(selectedServiceId = serviceId) }
+        _uiState.update {
+            it.copy(
+                selectedServiceId = serviceId,
+                inspectInfo = null,
+                isLoadingInspect = true
+            )
+        }
+        viewModelScope.launch {
+            repository.inspectService(serviceId)
+                .onSuccess { info ->
+                    _uiState.update {
+                        if (it.selectedServiceId == serviceId) {
+                            it.copy(inspectInfo = info, isLoadingInspect = false)
+                        } else {
+                            it
+                        }
+                    }
+                }
+                .onFailure {
+                    _uiState.update {
+                        if (it.selectedServiceId == serviceId) it.copy(isLoadingInspect = false) else it
+                    }
+                }
+        }
     }
 
     fun dismissServiceDetail() {
-        _uiState.update { it.copy(selectedServiceId = null) }
+        _uiState.update { it.copy(selectedServiceId = null, inspectInfo = null, isLoadingInspect = false) }
     }
 
     fun setFilter(filter: ServiceFilter) {

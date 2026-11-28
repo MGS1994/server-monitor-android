@@ -195,6 +195,23 @@ class ServerMonitorViewModelTest {
     }
 
     @Test
+    fun selectService_loadsContainerInspectInfo() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.selectService("jellyfin")
+        advanceUntilIdle()
+
+        val state = vm.uiState.value
+        assertEquals("jellyfin", state.selectedServiceId)
+        assertNotNull(state.inspectInfo)
+        assertTrue(state.inspectInfo!!.mounts.isNotEmpty())
+        assertTrue(state.inspectInfo!!.env.any { it.key == "API_TOKEN" && it.value == "••••••" })
+        vm.dismissServiceDetail()
+        assertNull(vm.uiState.value.inspectInfo)
+    }
+
+    @Test
     fun saveServerConfig_persistsAndClosesSheet() = runTest {
         val store = InMemoryConfigStore()
         val vm = createViewModel(store)
