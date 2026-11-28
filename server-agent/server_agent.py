@@ -35,6 +35,11 @@ _cached_snapshot = None
 _cached_snapshot_ts = 0.0
 _executor = ThreadPoolExecutor(max_workers=6)
 
+_update_check_lock = threading.Lock()
+# image -> (checked_ts, available_update_str_or_None)
+_update_cache = {}
+_UPDATE_CHECK_INTERVAL_SEC = 900.0  # 15 minutes
+
 
 def _read_proc_stat():
     with open("/proc/stat", "r", encoding="utf-8") as f:
@@ -256,6 +261,64 @@ def get_extra_summary(name, status):
     return None
 
 
+def get_container_version_and_digest(name, fallback_tag):
+    rc, out, _ = run_cmd(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            '{{index .Config.Labels "org.opencontainers.image.version"}}\t{{.Image}}',
+            name,
+        ],
+        timeout=5,
+    )
+    if rc != 0 or not out:
+        return fallback_tag, None
+    parts = out.split("\t", 1)
+    raw_ver = parts[0].strip() if parts else ""
+    image_id = parts[1].strip() if len(parts) > 1 else ""
+    if not raw_ver or raw_ver == "<no value>":
+        return fallback_tag, image_id
+    # Strip leading 'v' or 'version-' and LinuxServer '-lsXXX' suffix for clean display
+    clean = re.sub(r"^(version-|v)", "", raw_ver, flags=re.I)
+    clean = re.sub(r"-ls\d+$", "", clean)
+    return (clean or fallback_tag), image_id
+
+
+def check_image_update(image, tag, local_image_id):
+    if tag != "latest":
+        return None
+    now = time.time()
+    with _update_check_lock:
+        cached = _update_cache.get(image)
+        if cached and (now - cached[0]) < _UPDATE_CHECK_INTERVAL_SEC:
+            return cached[1]
+
+    # Compare local RepoDigests with remote manifest digest
+    available = None
+    try:
+        rc1, local_digests, _ = run_cmd(
+            ["docker", "image", "inspect", "-f", "{{json .RepoDigests}}", local_image_id or image],
+            timeout=5,
+        )
+        rc2, manifest_out, _ = run_cmd(
+            ["docker", "manifest", "inspect", "-v", image],
+            timeout=10,
+        )
+        if rc1 == 0 and rc2 == 0 and manifest_out:
+            remote_digests = set(re.findall(r"sha256:[a-f0-9]{64}", manifest_out))
+            local_list = json.loads(local_digests or "[]") or []
+            local_hashes = {d.split("@")[-1] for d in local_list if "@" in d}
+            if remote_digests and local_hashes and local_hashes.isdisjoint(remote_digests):
+                available = "new-image"
+    except Exception:
+        available = None
+
+    with _update_check_lock:
+        _update_cache[image] = (now, available)
+    return available
+
+
 def get_services(include_logs=True):
     rc, out, err = run_cmd(
         ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"]
@@ -279,6 +342,8 @@ def get_services(include_logs=True):
     def build_service(row):
         name, image, raw_status, ports = row
         tag = image.split(":")[-1] if ":" in image else "latest"
+        current_ver, local_img_id = get_container_version_and_digest(name, tag)
+        available_update = check_image_update(image, tag, local_img_id)
         cpu, mem_mb = stats_map.get(name, (0.0, 0))
         health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", raw_status)
         health_note = health_match.group(1) if health_match else None
@@ -292,8 +357,8 @@ def get_services(include_logs=True):
             "healthNote": health_note,
             "extraSummary": get_extra_summary(name, mapped_status),
             "status": mapped_status,
-            "currentVersion": tag,
-            "availableUpdateVersion": "pull" if tag == "latest" else None,
+            "currentVersion": current_ver,
+            "availableUpdateVersion": available_update,
             "port": extract_first_host_port(ports),
             "pid": None,
             "cpuPercent": cpu,
@@ -477,6 +542,12 @@ class AgentHandler(BaseHTTPRequestHandler):
                     rc, _, err = run_cmd(["docker", "pull", img], timeout=180)
                     if rc != 0:
                         return self._send_json(500, {"error": err or "Pull failed"})
+
+                # Clear cached update status for this container's image after update
+                rc_img, cur_img, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
+                if rc_img == 0 and cur_img:
+                    with _update_check_lock:
+                        _update_cache[cur_img] = (time.time(), None)
 
             time.sleep(0.2)
             snapshot = refresh_snapshot_cache()
