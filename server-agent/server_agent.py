@@ -696,12 +696,13 @@ class AgentHandler(BaseHTTPRequestHandler):
 
         if path == "/api/docker/prune":
             try:
-                rc, out, err = run_cmd(["docker", "image", "prune", "-f"], timeout=60)
+                rc, out, err = run_cmd(["docker", "image", "prune", "-a", "-f"], timeout=120)
                 if rc != 0:
                     return self._send_json(500, {"error": err or "Prune failed"})
+                snap = refresh_snapshot_cache()
                 return self._send_json(200, {
                     "message": out or "Unused images pruned",
-                    "dockerDiskSummary": get_docker_disk_summary(),
+                    "dockerDiskSummary": snap["server"].get("dockerDiskSummary"),
                 })
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
