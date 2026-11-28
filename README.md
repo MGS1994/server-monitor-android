@@ -2,17 +2,23 @@
 
 A Material 3 Jetpack Compose Android app and zero-dependency Python Docker agent to monitor your Linux/Docker homelab server in real time and control containers from your phone.
 
+## Download
+
+Grab the latest pre-built Android APK (`server-monitor-v*.apk`) and `server_agent.py` from **[GitHub Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)**.
+
 ## Features
 
-- **Live Server Metrics (2s Auto-Refresh)**: CPU %, RAM, Disk, Network I/O, and rolling 60-second CPU/RAM sparkline charts.
-- **Container Management**: Start, Pause, Restart, and Update containers (supports both **Docker Compose** and **CasaOS** Compose-labeled apps via `docker compose pull && docker compose up -d`).
+- **Real-Time Updates (SSE)**: Streams live host metrics and container states over Server-Sent Events (`GET /api/events`), with automatic exponential-backoff reconnect and polling fallback.
+- **Live, 1h, 24h & 7d Metrics History**: `server_agent.py` records 1 sample/minute in SQLite (`metrics_history.db`, 7-day retention) and the Android app caches history in **Room** with **Live / 1h / 24h / 7d** sparkline charts.
+- **Container Management**: Start, Pause, Restart, and Update containers:
+  - Uses `docker compose pull && up -d` for readable Compose stacks.
+  - Automatically falls back to **Watchtower one-shot** (`containrrr/watchtower --run-once --cleanup`) for **CasaOS** apps and standalone containers.
 - **1-Tap Update All**: Update all containers with available updates sequentially.
 - **1-Tap Open Web UI**: Launch each service's web interface directly from the app (`jellyfin`, `sonarr`, `prowlarr`, `pihole`, `uptime-kuma`, `qbittorrent`, `nginx`).
 - **Full Log Viewer**: Searchable container logs (up to 200 lines) with an **Errors & Warnings** filter.
 - **Docker Cleanup**: View `docker system df` disk usage and prune unused images (`docker image prune -f`).
 - **Host Processes & Tools**: View top CPU/RAM processes (`ps`), `df -h`, `free -h`, and `tailscale status`.
-- **Saved Server Profiles**: Save multiple profiles (e.g. Home Wi-Fi LAN IP and Tailscale IP) and switch with 1 tap.
-- **Health & Resource Alerts**: Android notifications when a container stops/errors/becomes unhealthy or CPU/Disk exceeds thresholds.
+- **Security**: `EncryptedSharedPreferences` (`AES256_GCM`) for saved tokens/profiles, container ID validation in `server_agent.py`, and optional HTTPS/TLS (`TLS_CERT` / `TLS_KEY`).
 - **Android Home Screen Widget**: View server status, CPU/RAM, and running container count from your home screen.
 
 ---
@@ -21,12 +27,12 @@ A Material 3 Jetpack Compose Android app and zero-dependency Python Docker agent
 
 `server_agent.py` uses only the Python 3 standard library and the `docker` CLI (no `pip install` needed).
 
-1. Copy `server-agent/server_agent.py` to your Linux Docker host (for example, `~/server-monitor/server_agent.py`).
+1. Download or copy `server-agent/server_agent.py` to your Linux Docker host (for example, `~/server-monitor/server_agent.py`).
 2. Start the agent (choose a strong `API_TOKEN`):
    ```bash
    PORT=8085 API_TOKEN=your-secret-token python3 server_agent.py
    ```
-   *(If your user needs `sudo` for `docker`, run with `sudo PORT=8085 API_TOKEN=your-secret-token python3 server_agent.py`.)*
+   *(Optional TLS: add `TLS_CERT=/path/to/cert.pem TLS_KEY=/path/to/key.pem` to serve HTTPS.)*
 3. If you use `ufw`, allow port `8085`:
    ```bash
    sudo ufw allow 8085/tcp
@@ -41,7 +47,7 @@ A Material 3 Jetpack Compose Android app and zero-dependency Python Docker agent
 ## 2. Android App Installation
 
 ### Option A: Install Pre-built APK
-1. Build or download `app-debug.apk` (see **Build from Source** below) and copy it to your Android phone.
+1. Download `server-monitor-v1.1.0.apk` from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone.
 2. Open it in your phone's **Files** app and allow **Install unknown apps** if prompted.
 
 ### Option B: Build from Source
@@ -52,7 +58,7 @@ Requirements: JDK 17 and Android SDK (API 35).
 ```
 
 The APK will be generated at:
-`app/build/outputs/apk/debug/app-debug.apk`
+`app/build/outputs/apk/debug/server-monitor-v<versionName>.apk`
 
 ---
 
@@ -71,11 +77,13 @@ The APK will be generated at:
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/status` | Cached host metrics and container list |
+| `GET` | `/api/events` | SSE real-time snapshot stream (`text/event-stream`) |
+| `GET` | `/api/history?range=1h\|24h\|7d` | Historical host metrics from SQLite |
 | `GET` | `/api/services/{id}/logs?tail=200` | Fetch container logs |
 | `GET` | `/api/host/processes` | Top 15 host processes by CPU |
 | `GET` | `/api/host/tools` | `df -h`, `free -h`, and `tailscale status` |
 | `POST` | `/api/services/{id}/start` | Start or unpause container |
 | `POST` | `/api/services/{id}/pause` | Pause container |
 | `POST` | `/api/services/{id}/restart` | Restart container |
-| `POST` | `/api/services/{id}/update` | Pull & recreate Compose/CasaOS container |
+| `POST` | `/api/services/{id}/update` | Update via Compose or Watchtower `--run-once` |
 | `POST` | `/api/docker/prune` | Run `docker image prune -f` |
