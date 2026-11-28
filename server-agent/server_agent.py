@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""
+Lightweight Docker Server Monitor Agent for the Server Monitor Android app.
+Zero external dependencies (Python 3 standard library + docker CLI).
+
+Usage:
+  PORT=8085 API_TOKEN=my-secret python3 server_agent.py
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import urllib.request
+from urllib.parse import parse_qs, urlparse
+
+PORT = int(os.environ.get("PORT", "8085"))
+API_TOKEN = os.environ.get("API_TOKEN", "").strip()
+
+_cpu_lock = threading.Lock()
+_prev_cpu_sample = None
+
+_cache_lock = threading.Lock()
+_cached_snapshot = None
+_cached_snapshot_ts = 0.0
+_executor = ThreadPoolExecutor(max_workers=6)
+
+
+def _read_proc_stat():
+    with open("/proc/stat", "r", encoding="utf-8") as f:
+        parts = f.readline().split()
+    # cpu user nice system idle iowait irq softirq steal
+    vals = [int(x) for x in parts[1:9]]
+    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+    total = sum(vals)
+    return total, idle
+
+
+def get_cpu_percent():
+    global _prev_cpu_sample
+    try:
+        with _cpu_lock:
+            now_sample = _read_proc_stat()
+            if _prev_cpu_sample is None:
+                _prev_cpu_sample = now_sample
+                time.sleep(0.15)
+                now_sample = _read_proc_stat()
+            prev_total, prev_idle = _prev_cpu_sample
+            _prev_cpu_sample = now_sample
+            total_delta = now_sample[0] - prev_total
+            idle_delta = now_sample[1] - prev_idle
+            if total_delta <= 0:
+                return 0.0
+            return round(((total_delta - idle_delta) / total_delta) * 100.0, 1)
+    except Exception:
+        return 0.0
+
+
+def run_cmd(args, timeout=15, cwd=None):
+    res = subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+    return res.returncode, res.stdout.strip(), res.stderr.strip()
+
+
+def get_docker_disk_summary():
+    rc, out, _ = run_cmd(
+        ["docker", "system", "df", "--format", "{{.Type}}: {{.Size}} ({{.Reclaimable}} reclaimable)"],
+        timeout=5,
+    )
+    if rc != 0 or not out:
+        return None
+    parts = [line.strip() for line in out.splitlines() if line.strip()]
+    return " • ".join(parts[:2]) if parts else None
+
+
+def get_host_metrics():
+    cpu_pct = get_cpu_percent()
+
+    mem_total_gb, mem_used_gb = 1.0, 0.0
+    try:
+        info = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k.strip()] = int(v.strip().split()[0])
+        total_kb = info.get("MemTotal", 1)
+        avail_kb = info.get("MemAvailable", info.get("MemFree", 0))
+        mem_total_gb = round(total_kb / (1024 * 1024), 2)
+        mem_used_gb = round(max(0, total_kb - avail_kb) / (1024 * 1024), 2)
+    except Exception:
+        pass
+
+    disk = shutil.disk_usage("/")
+    disk_total_gb = round(disk.total / (1024**3), 1)
+    disk_used_gb = round(disk.used / (1024**3), 1)
+
+    uptime_str = "—"
+    try:
+        with open("/proc/uptime", "r", encoding="utf-8") as f:
+            secs = int(float(f.read().split()[0]))
+        days, rem = divmod(secs, 86400)
+        hours, rem = divmod(rem, 3600)
+        mins, _ = divmod(rem, 60)
+        uptime_str = f"{days}d {hours:02d}h {mins:02d}m"
+    except Exception:
+        pass
+
+    return {
+        "name": socket.gethostname(),
+        "host": socket.gethostname(),
+        "osInfo": f"{platform.system()} {platform.release()}",
+        "uptime": uptime_str,
+        "health": "ONLINE",
+        "cpuUsagePercent": cpu_pct,
+        "memoryUsedGb": mem_used_gb,
+        "memoryTotalGb": mem_total_gb,
+        "diskUsedGb": disk_used_gb,
+        "diskTotalGb": disk_total_gb,
+        "networkInMbps": 0.0,
+        "networkOutMbps": 0.0,
+        "dockerDiskSummary": get_docker_disk_summary(),
+    }
+
+
+def parse_mem_mb(mem_str):
+    part = mem_str.split("/")[0].strip()
+    m = re.match(r"([0-9.]+)\s*([KMG]i?B)", part, re.I)
+    if not m:
+        return 0
+    val = float(m.group(1))
+    unit = m.group(2).lower()
+    if unit.startswith("g"):
+        return int(val * 1024)
+    if unit.startswith("k"):
+        return int(val / 1024)
+    return int(val)
+
+
+def get_stats_map():
+    rc, out, _ = run_cmd(
+        ["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"],
+        timeout=15,
+    )
+    stats = {}
+    if rc != 0 or not out:
+        return stats
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            name = parts[0].strip()
+            cpu = float(parts[1].replace("%", "").strip() or 0.0)
+            mem_mb = parse_mem_mb(parts[2])
+            stats[name] = (cpu, mem_mb)
+    return stats
+
+
+def get_logs(name, tail=5):
+    rc, out, err = run_cmd(["docker", "logs", "--tail", str(tail), name], timeout=8)
+    text = "\n".join(part for part in (out, err) if part)
+    return [line for line in text.splitlines()[-tail:] if line.strip()] if rc == 0 else []
+
+
+def map_status(raw_status):
+    s = raw_status.lower()
+    if "paused" in s:
+        return "PAUSED"
+    if s.startswith("up"):
+        return "RUNNING"
+    if "restarting" in s:
+        return "UPDATING"
+    if "exited" in s or "created" in s:
+        return "STOPPED"
+    return "ERROR"
+
+
+def extract_first_host_port(ports_str):
+    m = re.search(r":(\d+)->", ports_str)
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r"(\d+)/tcp", ports_str)
+    return int(m2.group(1)) if m2 else None
+
+
+def fetch_json_quick(url, timeout=0.8):
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if 200 <= resp.status < 300:
+                return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+    return None
+
+
+def get_extra_summary(name, status):
+    if status != "RUNNING":
+        return None
+    if name == "pihole":
+        data = fetch_json_quick("http://127.0.0.1:8800/admin/api.php?summary")
+        if isinstance(data, dict) and "dns_queries_today" in data:
+            return f"{data.get('dns_queries_today')} queries • {data.get('ads_percentage_today')}% blocked"
+    elif name == "jellyfin":
+        data = fetch_json_quick("http://127.0.0.1:8097/System/Info/Public")
+        if isinstance(data, dict) and data.get("Version"):
+            return f"Jellyfin v{data.get('Version')}"
+    return None
+
+
+def get_services(include_logs=True):
+    rc, out, err = run_cmd(
+        ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"]
+    )
+    if rc != 0:
+        raise RuntimeError(err or "Failed to run docker ps")
+
+    stats_map = get_stats_map()
+    rows = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        rows.append((
+            parts[0].strip(),
+            parts[1].strip(),
+            parts[2].strip(),
+            parts[3].strip() if len(parts) > 3 else "",
+        ))
+
+    def build_service(row):
+        name, image, raw_status, ports = row
+        tag = image.split(":")[-1] if ":" in image else "latest"
+        cpu, mem_mb = stats_map.get(name, (0.0, 0))
+        health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", raw_status)
+        health_note = health_match.group(1) if health_match else None
+        mapped_status = map_status(raw_status)
+        return {
+            "id": name,
+            "name": name,
+            "description": image,
+            "image": image,
+            "portsSummary": ports,
+            "healthNote": health_note,
+            "extraSummary": get_extra_summary(name, mapped_status),
+            "status": mapped_status,
+            "currentVersion": tag,
+            "availableUpdateVersion": "pull" if tag == "latest" else None,
+            "port": extract_first_host_port(ports),
+            "pid": None,
+            "cpuPercent": cpu,
+            "memoryMb": mem_mb,
+            "uptime": raw_status,
+            "recentLogs": get_logs(name, tail=5) if include_logs else [],
+        }
+
+    return list(_executor.map(build_service, rows))
+
+
+def refresh_snapshot_cache():
+    global _cached_snapshot, _cached_snapshot_ts
+    snapshot = {
+        "server": get_host_metrics(),
+        "services": get_services(include_logs=True),
+    }
+    with _cache_lock:
+        _cached_snapshot = snapshot
+        _cached_snapshot_ts = time.time()
+    return snapshot
+
+
+def get_cached_snapshot():
+    with _cache_lock:
+        snap = _cached_snapshot
+    if snap is not None:
+        return snap
+    return refresh_snapshot_cache()
+
+
+def _background_collector():
+    while True:
+        try:
+            refresh_snapshot_cache()
+        except Exception:
+            pass
+        time.sleep(2.0)
+
+
+class AgentHandler(BaseHTTPRequestHandler):
+    def _send_json(self, code, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authorized(self):
+        if not API_TOKEN:
+            return True
+        auth = self.headers.get("Authorization", "")
+        return auth == f"Bearer {API_TOKEN}"
+
+    def do_GET(self):
+        if not self._authorized():
+            return self._send_json(401, {"error": "Unauthorized"})
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/status":
+            try:
+                return self._send_json(200, get_cached_snapshot())
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/host/processes":
+            try:
+                rc, out, err = run_cmd(
+                    ["ps", "-eo", "pid,comm,%cpu,%mem", "--sort=-%cpu"],
+                    timeout=5,
+                )
+                if rc != 0:
+                    return self._send_json(500, {"error": err or "ps failed"})
+                procs = []
+                for line in out.splitlines()[1:16]:
+                    parts = line.split(None, 3)
+                    if len(parts) == 4:
+                        procs.append({
+                            "pid": int(parts[0]),
+                            "command": parts[1],
+                            "cpuPercent": float(parts[2]),
+                            "memoryPercent": float(parts[3]),
+                        })
+                return self._send_json(200, {"processes": procs})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/host/tools":
+            try:
+                _, df_out, _ = run_cmd(["df", "-h", "--output=source,size,used,avail,pcent,target"], timeout=5)
+                _, free_out, _ = run_cmd(["free", "-h"], timeout=5)
+                ts_rc, ts_out, ts_err = run_cmd(["tailscale", "status"], timeout=5)
+                return self._send_json(200, {
+                    "diskDf": df_out,
+                    "memoryFree": free_out,
+                    "tailscaleStatus": ts_out if ts_rc == 0 else (ts_err or "tailscale not available"),
+                })
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m = re.match(r"^/api/services/([^/]+)/logs$", path)
+        if m:
+            service_id = m.group(1)
+            qs = parse_qs(parsed.query)
+            tail = min(500, max(10, int(qs.get("tail", ["150"])[0])))
+            try:
+                return self._send_json(200, {"logs": get_logs(service_id, tail=tail)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        return self._send_json(404, {"error": "Not found"})
+
+    def do_POST(self):
+        if not self._authorized():
+            return self._send_json(401, {"error": "Unauthorized"})
+        path = urlparse(self.path).path
+
+        if path == "/api/docker/prune":
+            try:
+                rc, out, err = run_cmd(["docker", "image", "prune", "-f"], timeout=60)
+                if rc != 0:
+                    return self._send_json(500, {"error": err or "Prune failed"})
+                return self._send_json(200, {
+                    "message": out or "Unused images pruned",
+                    "dockerDiskSummary": get_docker_disk_summary(),
+                })
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m = re.match(r"^/api/services/([^/]+)/(start|pause|restart|update)$", path)
+        if not m:
+            return self._send_json(404, {"error": "Not found"})
+
+        service_id, action = m.group(1), m.group(2)
+        try:
+            if action == "start":
+                _, status_out, _ = run_cmd(["docker", "inspect", "-f", "{{.State.Paused}}", service_id])
+                cmd = ["docker", "unpause", service_id] if status_out == "true" else ["docker", "start", service_id]
+                rc, _, err = run_cmd(cmd, timeout=30)
+                if rc != 0:
+                    return self._send_json(500, {"error": err or "Start failed"})
+            elif action == "pause":
+                rc, _, err = run_cmd(["docker", "pause", service_id], timeout=30)
+                if rc != 0:
+                    return self._send_json(500, {"error": err or "Pause failed"})
+            elif action == "restart":
+                rc, _, err = run_cmd(["docker", "restart", service_id], timeout=45)
+                if rc != 0:
+                    return self._send_json(500, {"error": err or "Restart failed"})
+            elif action == "update":
+                rc, labels_json, err = run_cmd(
+                    ["docker", "inspect", "-f", "{{json .Config.Labels}}", service_id]
+                )
+                if rc != 0:
+                    return self._send_json(500, {"error": err or "Inspect failed"})
+
+                labels = json.loads(labels_json or "{}") or {}
+                compose_dir = labels.get("com.docker.compose.project.working_dir")
+                compose_files = labels.get("com.docker.compose.project.config_files")
+                compose_service = labels.get("com.docker.compose.service")
+
+                if compose_dir and compose_service:
+                    base_cmd = ["docker", "compose"]
+                    if compose_files:
+                        for cfg in compose_files.split(","):
+                            cfg = cfg.strip()
+                            if cfg:
+                                base_cmd.extend(["-f", cfg])
+                    rc, _, err = run_cmd(base_cmd + ["pull", compose_service], timeout=180, cwd=compose_dir)
+                    if rc != 0:
+                        return self._send_json(500, {"error": err or "Compose pull failed"})
+                    rc, _, err = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=120, cwd=compose_dir)
+                    if rc != 0:
+                        return self._send_json(500, {"error": err or "Compose up failed"})
+                else:
+                    rc, img, err = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
+                    if rc != 0 or not img:
+                        return self._send_json(500, {"error": err or "Inspect failed"})
+                    rc, _, err = run_cmd(["docker", "pull", img], timeout=180)
+                    if rc != 0:
+                        return self._send_json(500, {"error": err or "Pull failed"})
+
+            time.sleep(0.2)
+            snapshot = refresh_snapshot_cache()
+            services = snapshot["services"]
+            match = next((s for s in services if s["id"] == service_id), None)
+            if not match:
+                return self._send_json(404, {"error": "Service not found"})
+            return self._send_json(200, match)
+        except Exception as e:
+            return self._send_json(500, {"error": str(e)})
+
+
+if __name__ == "__main__":
+    threading.Thread(target=_background_collector, daemon=True).start()
+    print(f"Server Monitor Agent listening on 0.0.0.0:{PORT}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", PORT), AgentHandler).serve_forever()

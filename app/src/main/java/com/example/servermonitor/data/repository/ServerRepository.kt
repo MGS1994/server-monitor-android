@@ -1,0 +1,329 @@
+package com.example.servermonitor.data.repository
+
+import com.example.servermonitor.data.model.HostProcess
+import com.example.servermonitor.data.model.HostToolsInfo
+import com.example.servermonitor.data.model.ServerHealth
+import com.example.servermonitor.data.model.ServerSnapshot
+import com.example.servermonitor.data.model.ServerStatus
+import com.example.servermonitor.data.model.ServiceInfo
+import com.example.servermonitor.data.model.ServiceStatus
+import kotlinx.coroutines.delay
+import kotlin.random.Random
+
+interface ServerRepository {
+    suspend fun fetchSnapshot(): Result<ServerSnapshot>
+    suspend fun startService(serviceId: String): Result<ServiceInfo>
+    suspend fun pauseService(serviceId: String): Result<ServiceInfo>
+    suspend fun restartService(serviceId: String): Result<ServiceInfo>
+    suspend fun updateService(serviceId: String): Result<ServiceInfo>
+    suspend fun fetchServiceLogs(serviceId: String, tail: Int = 150): Result<List<String>>
+    suspend fun pruneDockerImages(): Result<String>
+    suspend fun fetchHostProcesses(): Result<List<HostProcess>>
+    suspend fun fetchHostTools(): Result<HostToolsInfo>
+}
+
+class FakeServerRepository(
+    private val simulatedLatencyMs: Long = 350L
+) : ServerRepository {
+
+    private var server = ServerStatus(
+        name = "homelab-docker",
+        host = "192.168.1.100",
+        osInfo = "Linux Docker Host",
+        uptime = "18d 07h 42m",
+        health = ServerHealth.ONLINE,
+        cpuUsagePercent = 28.4f,
+        memoryUsedGb = 9.8f,
+        memoryTotalGb = 32.0f,
+        diskUsedGb = 412.0f,
+        diskTotalGb = 1000.0f,
+        networkInMbps = 36.2f,
+        networkOutMbps = 19.4f,
+        dockerDiskSummary = "Images: 6.4GB (1.2GB reclaimable) • Containers: 420MB",
+        lastUpdatedEpochMs = System.currentTimeMillis()
+    )
+
+    private val services = mutableListOf(
+        ServiceInfo(
+            id = "pihole",
+            name = "pihole",
+            description = "Network-wide DNS & ad-blocking",
+            image = "pihole/pihole:2026.05.0",
+            portsSummary = "53, 8800→80, 8443→443",
+            healthNote = "healthy",
+            extraSummary = "14,820 queries • 21.3% blocked",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "2026.05.0",
+            availableUpdateVersion = null,
+            port = 8800,
+            pid = 1402,
+            cpuPercent = 1.4f,
+            memoryMb = 96,
+            uptime = "58m",
+            recentLogs = listOf(
+                "[INFO] FTL DNS engine healthy",
+                "[INFO] 14,820 queries today (21.3% blocked)"
+            )
+        ),
+        ServiceInfo(
+            id = "jellyfin",
+            name = "jellyfin",
+            description = "Media server & hardware transcoding",
+            image = "linuxserver/jellyfin:latest",
+            portsSummary = "8097→8096, 8921→8920, 7359",
+            extraSummary = "Jellyfin v10.10.3",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "latest",
+            availableUpdateVersion = "pull-latest",
+            port = 8097,
+            pid = 2110,
+            cpuPercent = 12.6f,
+            memoryMb = 1420,
+            uptime = "30s",
+            recentLogs = listOf(
+                "[INF] Startup complete in 1.8s",
+                "[INF] Listening on HTTP 8096"
+            )
+        ),
+        ServiceInfo(
+            id = "prowlarr",
+            name = "prowlarr",
+            description = "Indexer manager & proxy",
+            image = "linuxserver/prowlarr:latest",
+            portsSummary = "9696→9696",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "latest",
+            availableUpdateVersion = null,
+            port = 9696,
+            pid = 1650,
+            cpuPercent = 1.8f,
+            memoryMb = 210,
+            uptime = "58m",
+            recentLogs = listOf("[Info] Synced 6 indexers with Sonarr")
+        ),
+        ServiceInfo(
+            id = "sonarr",
+            name = "sonarr",
+            description = "TV series PVR & automation",
+            image = "linuxserver/sonarr:latest",
+            portsSummary = "8989→8989",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "latest",
+            availableUpdateVersion = null,
+            port = 8989,
+            pid = 1712,
+            cpuPercent = 2.3f,
+            memoryMb = 340,
+            uptime = "58m",
+            recentLogs = listOf("[Info] RSS Sync Completed")
+        ),
+        ServiceInfo(
+            id = "uptime-kuma",
+            name = "uptime-kuma",
+            description = "Self-hosted uptime monitoring",
+            image = "louislam/uptime-kuma:2",
+            portsSummary = "3001→3001",
+            healthNote = "healthy",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "2",
+            availableUpdateVersion = null,
+            port = 3001,
+            pid = 2290,
+            cpuPercent = 1.1f,
+            memoryMb = 185,
+            uptime = "24s",
+            recentLogs = listOf("[INFO] Monitoring 9 endpoints")
+        ),
+        ServiceInfo(
+            id = "mariadb_server",
+            name = "mariadb_server",
+            description = "Relational database server",
+            image = "mariadb:10.7.8",
+            portsSummary = "3306/tcp (internal)",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "10.7.8",
+            availableUpdateVersion = "11.4.4",
+            port = 3306,
+            pid = 1804,
+            cpuPercent = 3.2f,
+            memoryMb = 620,
+            uptime = "58m",
+            recentLogs = listOf("[Note] mariadbd: ready for connections")
+        ),
+        ServiceInfo(
+            id = "redis",
+            name = "redis",
+            description = "In-memory cache & message broker",
+            image = "redis:7",
+            portsSummary = "6379/tcp (internal)",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "7",
+            availableUpdateVersion = null,
+            port = 6379,
+            pid = 1899,
+            cpuPercent = 0.6f,
+            memoryMb = 48,
+            uptime = "58m",
+            recentLogs = listOf("[1] Ready to accept connections tcp")
+        ),
+        ServiceInfo(
+            id = "qbittorrent",
+            name = "qbittorrent",
+            description = "Download client",
+            image = "linuxserver/qbittorrent:latest",
+            portsSummary = "6881, 8080/tcp (internal)",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "latest",
+            availableUpdateVersion = null,
+            port = 8190,
+            pid = 1945,
+            cpuPercent = 4.1f,
+            memoryMb = 410,
+            uptime = "58m",
+            recentLogs = listOf("[INFO] WebUI listening on port 8190")
+        ),
+        ServiceInfo(
+            id = "nginx",
+            name = "nginx",
+            description = "Reverse proxy web server",
+            image = "nginx:1.23.4",
+            portsSummary = "80→80",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "1.23.4",
+            availableUpdateVersion = "1.27.3",
+            port = 80,
+            pid = 1998,
+            cpuPercent = 0.9f,
+            memoryMb = 42,
+            uptime = "58m",
+            recentLogs = listOf("[notice] start worker processes")
+        )
+    )
+
+    override suspend fun fetchSnapshot(): Result<ServerSnapshot> {
+        delay(simulatedLatencyMs)
+        val jitter = Random.nextFloat() * 4f - 2f
+        val updatedCpu = (server.cpuUsagePercent + jitter).coerceIn(5f, 95f)
+        val runningCount = services.count { it.status == ServiceStatus.RUNNING }
+        val health = when {
+            runningCount == 0 -> ServerHealth.OFFLINE
+            services.any { it.status == ServiceStatus.ERROR || it.status == ServiceStatus.PAUSED } -> ServerHealth.DEGRADED
+            else -> ServerHealth.ONLINE
+        }
+        server = server.copy(
+            cpuUsagePercent = updatedCpu,
+            health = health,
+            networkInMbps = (server.networkInMbps + jitter).coerceAtLeast(1f),
+            networkOutMbps = (server.networkOutMbps + jitter * 0.6f).coerceAtLeast(1f),
+            lastUpdatedEpochMs = System.currentTimeMillis()
+        )
+        return Result.success(ServerSnapshot(server = server, services = services.toList()))
+    }
+
+    override suspend fun startService(serviceId: String): Result<ServiceInfo> {
+        delay(simulatedLatencyMs)
+        val index = services.indexOfFirst { it.id == serviceId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Service $serviceId not found"))
+        val current = services[index]
+        val updated = current.copy(
+            status = ServiceStatus.RUNNING,
+            pid = current.pid ?: Random.nextInt(1500, 9500),
+            cpuPercent = if (current.cpuPercent == 0f) 1.5f else current.cpuPercent,
+            memoryMb = if (current.memoryMb == 0) 128 else current.memoryMb,
+            uptime = "0m",
+            recentLogs = listOf("[INFO] Container started") + current.recentLogs.take(4)
+        )
+        services[index] = updated
+        return Result.success(updated)
+    }
+
+    override suspend fun pauseService(serviceId: String): Result<ServiceInfo> {
+        delay(simulatedLatencyMs)
+        val index = services.indexOfFirst { it.id == serviceId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Service $serviceId not found"))
+        val current = services[index]
+        val updated = current.copy(
+            status = ServiceStatus.PAUSED,
+            pid = null,
+            cpuPercent = 0f,
+            uptime = "Paused",
+            recentLogs = listOf("[WARN] Container paused") + current.recentLogs.take(4)
+        )
+        services[index] = updated
+        return Result.success(updated)
+    }
+
+    override suspend fun restartService(serviceId: String): Result<ServiceInfo> {
+        delay(simulatedLatencyMs)
+        val index = services.indexOfFirst { it.id == serviceId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Service $serviceId not found"))
+        val current = services[index]
+        val updated = current.copy(
+            status = ServiceStatus.RUNNING,
+            uptime = "0m",
+            recentLogs = listOf("[INFO] Container restarted") + current.recentLogs.take(4)
+        )
+        services[index] = updated
+        return Result.success(updated)
+    }
+
+    override suspend fun updateService(serviceId: String): Result<ServiceInfo> {
+        delay(simulatedLatencyMs * 2)
+        val index = services.indexOfFirst { it.id == serviceId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Service $serviceId not found"))
+        val current = services[index]
+        val targetVersion = current.availableUpdateVersion ?: "latest"
+
+        val updated = current.copy(
+            currentVersion = if (targetVersion == "pull-latest") "latest" else targetVersion,
+            availableUpdateVersion = null,
+            status = if (current.status == ServiceStatus.PAUSED) ServiceStatus.PAUSED else ServiceStatus.RUNNING,
+            recentLogs = listOf("[INFO] Pulled latest image ($targetVersion)") + current.recentLogs.take(4)
+        )
+        services[index] = updated
+        return Result.success(updated)
+    }
+
+    override suspend fun fetchServiceLogs(serviceId: String, tail: Int): Result<List<String>> {
+        delay(simulatedLatencyMs)
+        val service = services.find { it.id == serviceId }
+            ?: return Result.failure(IllegalArgumentException("Service $serviceId not found"))
+        return Result.success(
+            service.recentLogs + listOf(
+                "[INFO] Health check passed",
+                "[INFO] Worker thread pool active",
+                "[DEBUG] Listening on configured ports"
+            )
+        )
+    }
+
+    override suspend fun pruneDockerImages(): Result<String> {
+        delay(simulatedLatencyMs)
+        server = server.copy(dockerDiskSummary = "Images: 5.2GB (0B reclaimable) • Containers: 420MB")
+        return Result.success("Total reclaimed space: 1.2GB")
+    }
+
+    override suspend fun fetchHostProcesses(): Result<List<HostProcess>> {
+        delay(simulatedLatencyMs)
+        return Result.success(
+            listOf(
+                HostProcess(2110, "jellyfin", 12.6f, 4.4f),
+                HostProcess(1945, "qbittorrent-nox", 4.1f, 1.3f),
+                HostProcess(1804, "mariadbd", 3.2f, 1.9f),
+                HostProcess(1712, "Sonarr", 2.3f, 1.1f),
+                HostProcess(1402, "pihole-FTL", 1.4f, 0.3f)
+            )
+        )
+    }
+
+    override suspend fun fetchHostTools(): Result<HostToolsInfo> {
+        delay(simulatedLatencyMs)
+        return Result.success(
+            HostToolsInfo(
+                diskDf = "/dev/sda1  1000G  412G  588G  42% /",
+                memoryFree = "Mem: 32Gi total, 9.8Gi used, 22.2Gi available",
+                tailscaleStatus = "100.64.0.10  server  linux  -"
+            )
+        )
+    }
+}
