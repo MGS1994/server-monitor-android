@@ -27,8 +27,16 @@ Grab the latest pre-built Android APK (`server-monitor-v*.apk`) and `server_agen
 
 `server_agent.py` uses only the Python 3 standard library and the `docker` CLI (no `pip install` needed).
 
-1. Download or copy `server-agent/server_agent.py` to your Linux Docker host (for example, `~/server-monitor/server_agent.py`).
-2. Start the agent (choose a strong `API_TOKEN`):
+### Quick 1-Line Install (Recommended)
+Run this on your Linux Docker host — it downloads `server_agent.py`, generates a secure `API_TOKEN`, starts the agent, and sets up auto-start on reboot:
+```bash
+curl -fsSL https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/install.sh | bash
+```
+*(To choose your own token or port: `curl -fsSL https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/install.sh | API_TOKEN=your-secret-token PORT=8085 bash`)*
+
+### Manual Setup
+1. Download or copy `server-agent/server_agent.py` to your Linux Docker host.
+2. Start the agent:
    ```bash
    PORT=8085 API_TOKEN=your-secret-token python3 server_agent.py
    ```
@@ -37,17 +45,13 @@ Grab the latest pre-built Android APK (`server-monitor-v*.apk`) and `server_agen
    ```bash
    sudo ufw allow 8085/tcp
    ```
-4. *(Optional)* Auto-start on reboot with cron:
-   ```bash
-   (crontab -l 2>/dev/null; echo "@reboot cd /path/to/folder && PORT=8085 API_TOKEN=your-secret-token /usr/bin/python3 /path/to/folder/server_agent.py > server_agent.log 2>&1") | crontab -
-   ```
 
 ---
 
 ## 2. Android App Installation
 
-### Option A: Install Pre-built APK
-1. Download `server-monitor-v1.1.0.apk` from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone.
+### Option A: Install Pre-built APK (or use Obtainium)
+1. Download `server-monitor-v1.1.0.apk` from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or add this repo to **Obtainium** for automatic updates).
 2. Open it in your phone's **Files** app and allow **Install unknown apps** if prompted.
 
 ### Option B: Build from Source
