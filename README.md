@@ -6,6 +6,12 @@ A Material 3 Jetpack Compose Android app and zero-dependency Python Docker agent
 
 Grab the latest pre-built Android APK (`server-monitor-v*.apk`) and `server_agent.py` from **[GitHub Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)**.
 
+## Screenshots
+
+| Dashboard & History | Services & Widgets | Container Details | Host Processes & Tools |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/dashboard.jpg" width="210" alt="Dashboard" /> | <img src="docs/screenshots/services.jpg" width="210" alt="Services" /> | <img src="docs/screenshots/service-detail.jpg" width="210" alt="Container Details" /> | <img src="docs/screenshots/host-processes.jpg" width="210" alt="Host Processes" /> |
+
 ## Features
 
 - **Real-Time Updates (SSE)**: Streams live host metrics and container states over Server-Sent Events (`GET /api/events`), with automatic exponential-backoff reconnect and polling fallback.
