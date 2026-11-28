@@ -27,6 +27,9 @@ API_TOKEN = os.environ.get("API_TOKEN", "").strip()
 _cpu_lock = threading.Lock()
 _prev_cpu_sample = None
 
+_net_lock = threading.Lock()
+_prev_net_sample = None
+
 _cache_lock = threading.Lock()
 _cached_snapshot = None
 _cached_snapshot_ts = 0.0
@@ -79,8 +82,49 @@ def get_docker_disk_summary():
     return " • ".join(parts[:2]) if parts else None
 
 
+def _read_net_bytes():
+    rx_total = 0
+    tx_total = 0
+    with open("/proc/net/dev", "r", encoding="utf-8") as f:
+        lines = f.readlines()[2:]
+    for line in lines:
+        if ":" not in line:
+            continue
+        iface, data = line.split(":", 1)
+        iface = iface.strip()
+        if iface == "lo" or iface.startswith(("veth", "docker", "br-")):
+            continue
+        cols = data.split()
+        if len(cols) >= 9:
+            rx_total += int(cols[0])
+            tx_total += int(cols[8])
+    return rx_total, tx_total
+
+
+def get_network_mbps():
+    global _prev_net_sample
+    try:
+        with _net_lock:
+            now = time.time()
+            rx_now, tx_now = _read_net_bytes()
+            if _prev_net_sample is None:
+                _prev_net_sample = (now, rx_now, tx_now)
+                return 0.0, 0.0
+            prev_t, prev_rx, prev_tx = _prev_net_sample
+            dt = now - prev_t
+            _prev_net_sample = (now, rx_now, tx_now)
+            if dt <= 0.05:
+                return 0.0, 0.0
+            in_mbps = round((max(0, rx_now - prev_rx) * 8.0) / (dt * 1_000_000.0), 2)
+            out_mbps = round((max(0, tx_now - prev_tx) * 8.0) / (dt * 1_000_000.0), 2)
+            return in_mbps, out_mbps
+    except Exception:
+        return 0.0, 0.0
+
+
 def get_host_metrics():
     cpu_pct = get_cpu_percent()
+    net_in_mbps, net_out_mbps = get_network_mbps()
 
     mem_total_gb, mem_used_gb = 1.0, 0.0
     try:
@@ -122,8 +166,8 @@ def get_host_metrics():
         "memoryTotalGb": mem_total_gb,
         "diskUsedGb": disk_used_gb,
         "diskTotalGb": disk_total_gb,
-        "networkInMbps": 0.0,
-        "networkOutMbps": 0.0,
+        "networkInMbps": net_in_mbps,
+        "networkOutMbps": net_out_mbps,
         "dockerDiskSummary": get_docker_disk_summary(),
     }
 
