@@ -267,17 +267,17 @@ def get_container_version_and_digest(name, fallback_tag):
             "docker",
             "inspect",
             "-f",
-            '{{index .Config.Labels "org.opencontainers.image.version"}}\t{{.Image}}',
+            '{{.Image}}|||{{index .Config.Labels "org.opencontainers.image.version"}}',
             name,
         ],
         timeout=5,
     )
     if rc != 0 or not out:
         return fallback_tag, None
-    parts = out.split("\t", 1)
-    raw_ver = parts[0].strip() if parts else ""
-    image_id = parts[1].strip() if len(parts) > 1 else ""
-    if not raw_ver or raw_ver == "<no value>":
+    parts = out.split("|||", 1)
+    image_id = parts[0].strip() if parts else ""
+    raw_ver = parts[1].strip() if len(parts) > 1 else ""
+    if not raw_ver or raw_ver == "<no value>" or raw_ver.startswith("sha256:"):
         return fallback_tag, image_id
     # Strip leading 'v' or 'version-' and LinuxServer '-lsXXX' suffix for clean display
     clean = re.sub(r"^(version-|v)", "", raw_ver, flags=re.I)
