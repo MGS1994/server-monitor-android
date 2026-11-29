@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a bug in the Android app or server_agent.py
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version
+      placeholder: "e.g., v2.1.0"
+    validations:
+      required: true
+  - type: input
+    id: agent_version
+    attributes:
+      label: Server Agent Version (or Agentless SSH)
+      placeholder: "e.g., server_agent.py v2.1.0 or Agentless SSH"
+    validations:
+      required: true
+  - type: input
+    id: android_version
+    attributes:
+      label: Android Version & Device
+      placeholder: "e.g., Android 15 / Pixel 8"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (optional)
+      description: Paste any error messages from the app or `server_agent.log` (mask any tokens/passwords).

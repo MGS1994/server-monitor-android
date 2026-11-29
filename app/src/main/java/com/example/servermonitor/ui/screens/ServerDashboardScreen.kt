@@ -73,6 +73,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.servermonitor.data.model.ServiceStatus
 import com.example.servermonitor.data.model.resolveWebUiUrl
@@ -95,20 +97,28 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ServerDashboardScreen(
-    viewModel: ServerMonitorViewModel
+    viewModel: ServerMonitorViewModel,
+    initialTab: Int = 0
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var showUpdateAllConfirm by remember { mutableStateOf(false) }
-    var selectedNavTab by remember { mutableIntStateOf(0) }
+    var selectedNavTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
     var showServerMenu by remember { mutableStateOf(false) }
 
     val openUrl: (String) -> Unit = { url ->
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        viewModel.setForegroundActive(true)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.setForegroundActive(false)
     }
 
     LaunchedEffect(uiState.snackbarMessage) {

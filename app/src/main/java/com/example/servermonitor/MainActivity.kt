@@ -36,12 +36,17 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val initialTab = intent?.getIntExtra(
+            com.example.servermonitor.widget.ServerMonitorWidgetProvider.EXTRA_OPEN_TAB,
+            0
+        ) ?: 0
+
         setContent {
             ServerMonitorTheme {
                 val vm: ServerMonitorViewModel = viewModel(
                     factory = ServerMonitorViewModel.factory(applicationContext)
                 )
-                ServerDashboardScreen(viewModel = vm)
+                ServerDashboardScreen(viewModel = vm, initialTab = initialTab)
             }
         }
     }

@@ -25,11 +25,13 @@ data class ServerProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val baseUrl: String,
-    val authToken: String = ""
+    val authToken: String = "",
+    val fallbackUrl: String = ""
 )
 
 data class ServerConfig(
     val baseUrl: String = "",
+    val fallbackUrl: String = "",
     val authToken: String = "",
     val useDemoMode: Boolean = true,
     val profiles: List<ServerProfile> = emptyList(),
@@ -48,6 +50,11 @@ data class ServerConfig(
 ) {
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
+
+    val normalizedFallbackUrl: String
+        get() = fallbackUrl.trim().trimEnd('/').let {
+            if (it.isNotEmpty() && !it.startsWith("http://") && !it.startsWith("https://")) "http://$it" else it
+        }
 
     val isConfigured: Boolean
         get() = useDemoMode ||
@@ -106,7 +113,8 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
                                 id = obj.optString("id", UUID.randomUUID().toString()),
                                 name = obj.optString("name", "Server"),
                                 baseUrl = obj.optString("baseUrl", ""),
-                                authToken = obj.optString("authToken", "")
+                                authToken = obj.optString("authToken", ""),
+                                fallbackUrl = obj.optString("fallbackUrl", "")
                             )
                         )
                     }
@@ -142,6 +150,7 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
 
         return ServerConfig(
             baseUrl = source.getString(KEY_BASE_URL, "") ?: "",
+            fallbackUrl = source.getString(KEY_FALLBACK_URL, "") ?: "",
             authToken = source.getString(KEY_AUTH_TOKEN, "") ?: "",
             useDemoMode = source.getBoolean(KEY_DEMO_MODE, true),
             profiles = profiles,
@@ -169,12 +178,14 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
                         put("name", p.name)
                         put("baseUrl", p.baseUrl.trim().trimEnd('/'))
                         put("authToken", p.authToken.trim())
+                        put("fallbackUrl", p.fallbackUrl.trim().trimEnd('/'))
                     }
                 )
             }
         }
         target.edit()
             .putString(KEY_BASE_URL, config.normalizedBaseUrl)
+            .putString(KEY_FALLBACK_URL, config.normalizedFallbackUrl)
             .putString(KEY_AUTH_TOKEN, config.authToken.trim())
             .putBoolean(KEY_DEMO_MODE, config.useDemoMode)
             .putString(KEY_PROFILES, arr.toString())
@@ -197,6 +208,7 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
         const val LEGACY_PREFS_NAME = "server_monitor_prefs"
         const val ENCRYPTED_PREFS_NAME = "server_monitor_prefs_enc"
         const val KEY_BASE_URL = "base_url"
+        const val KEY_FALLBACK_URL = "fallback_url"
         const val KEY_AUTH_TOKEN = "auth_token"
         const val KEY_DEMO_MODE = "use_demo_mode"
         const val KEY_PROFILES = "server_profiles"

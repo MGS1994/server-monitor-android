@@ -33,11 +33,15 @@ import java.util.concurrent.TimeUnit
 
 class HttpServerRepository(
     private val baseUrl: String,
-    private val authToken: String = ""
+    private val authToken: String = "",
+    private val fallbackBaseUrl: String = ""
 ) : ServerRepository {
 
+    @Volatile
+    private var activeBaseUrl: String = baseUrl
+
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(if (fallbackBaseUrl.isNotBlank()) 1500 else 8000, TimeUnit.MILLISECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
@@ -391,6 +395,38 @@ class HttpServerRepository(
         readTimeoutSec: Long = 15L,
         jsonBody: String = "{}"
     ): JSONObject {
+        val resolvedUrl = if (activeBaseUrl != baseUrl && urlString.startsWith(baseUrl)) {
+            activeBaseUrl + urlString.removePrefix(baseUrl)
+        } else {
+            urlString
+        }
+        return try {
+            executeJsonRequest(method, resolvedUrl, readTimeoutSec, jsonBody)
+        } catch (e: IOException) {
+            val altBase = if (activeBaseUrl == baseUrl && fallbackBaseUrl.isNotBlank()) {
+                fallbackBaseUrl
+            } else if (activeBaseUrl == fallbackBaseUrl && baseUrl.isNotBlank()) {
+                baseUrl
+            } else {
+                ""
+            }
+            if (altBase.isNotBlank() && resolvedUrl.startsWith(activeBaseUrl)) {
+                val altUrl = altBase + resolvedUrl.removePrefix(activeBaseUrl)
+                val result = executeJsonRequest(method, altUrl, readTimeoutSec, jsonBody)
+                activeBaseUrl = altBase
+                result
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun executeJsonRequest(
+        method: String,
+        urlString: String,
+        readTimeoutSec: Long,
+        jsonBody: String
+    ): JSONObject {
         val callClient = if (readTimeoutSec == 15L) {
             client
         } else {
@@ -516,6 +552,8 @@ class HttpServerRepository(
             netInMbps = obj.optDouble("netInMbps", 0.0).toFloat(),
             netOutMbps = obj.optDouble("netOutMbps", 0.0).toFloat(),
             netSummary = obj.optString("netSummary", ""),
+            oomKilled = obj.optBoolean("oomKilled", false),
+            exitCode = obj.optInt("exitCode", 0),
             uptime = obj.optString("uptime", "—"),
             recentLogs = logs
         )

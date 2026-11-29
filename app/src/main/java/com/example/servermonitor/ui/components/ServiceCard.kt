@@ -218,6 +218,25 @@ fun ServiceCard(
                 }
             }
 
+            if (service.oomKilled || (service.exitCode != 0 && service.status != ServiceStatus.RUNNING)) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = UpdateShape
+                ) {
+                    Text(
+                        text = if (service.oomKilled) {
+                            "OOM Killed (Exit ${service.exitCode})"
+                        } else {
+                            "Exited with code ${service.exitCode}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
             if (service.hasUpdate) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Surface(
@@ -289,7 +308,26 @@ fun ServiceCard(
                         Text("Restart", style = MaterialTheme.typography.labelSmall)
                     }
 
-                    if (service.hasUpdate) {
+                    if (service.oomKilled || (service.exitCode != 0 && service.status != ServiceStatus.RUNNING)) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = UpdateShape
+                ) {
+                    Text(
+                        text = if (service.oomKilled) {
+                            "OOM Killed (Exit ${service.exitCode})"
+                        } else {
+                            "Exited with code ${service.exitCode}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (service.hasUpdate) {
                         FilledTonalButton(
                             onClick = onUpdateClick,
                             enabled = !isBusy,

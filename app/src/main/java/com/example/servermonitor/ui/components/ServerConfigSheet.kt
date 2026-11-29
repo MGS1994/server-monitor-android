@@ -57,6 +57,7 @@ fun ServerConfigSheet(
     onSave: (ServerConfig) -> Unit
 ) {
     var baseUrl by remember(currentConfig) { mutableStateOf(currentConfig.baseUrl) }
+    var fallbackUrl by remember(currentConfig) { mutableStateOf(currentConfig.fallbackUrl) }
     var authToken by remember(currentConfig) { mutableStateOf(currentConfig.authToken) }
     var useDemoMode by remember(currentConfig) { mutableStateOf(currentConfig.useDemoMode) }
     var alertsEnabled by remember(currentConfig) { mutableStateOf(currentConfig.alertsEnabled) }
@@ -129,6 +130,17 @@ fun ServerConfigSheet(
                     supportingText = {
                         Text("Entering an IP/URL automatically switches off Demo Mode")
                     },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = fallbackUrl,
+                    onValueChange = { fallbackUrl = it },
+                    label = { Text("Fallback URL (e.g. Tailscale, optional)") },
+                    placeholder = { Text("http://100.x.x.x:8085") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     shape = RoundedCornerShape(14.dp),
@@ -345,6 +357,7 @@ fun ServerConfigSheet(
                         onSave(
                             ServerConfig(
                                 baseUrl = if (useDemoMode) trimmedUrl else normalizedUrl,
+                                fallbackUrl = fallbackUrl.trim().trimEnd('/'),
                                 authToken = authToken.trim(),
                                 useDemoMode = useDemoMode,
                                 profiles = profiles,

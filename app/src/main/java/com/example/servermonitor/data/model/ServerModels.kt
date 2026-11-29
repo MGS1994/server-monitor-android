@@ -81,6 +81,8 @@ data class ServiceInfo(
     val netInMbps: Float = 0f,
     val netOutMbps: Float = 0f,
     val netSummary: String = "",
+    val oomKilled: Boolean = false,
+    val exitCode: Int = 0,
     val uptime: String,
     val recentLogs: List<String> = emptyList()
 ) {

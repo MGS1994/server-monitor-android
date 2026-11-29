@@ -1,5 +1,10 @@
 # Server Monitor (Android + Docker Agent)
 
+[![Release](https://img.shields.io/github/v/release/MGS1994/server-monitor-android)](https://github.com/MGS1994/server-monitor-android/releases/latest)
+[![License](https://img.shields.io/github/license/MGS1994/server-monitor-android)](LICENSE)
+![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84)
+![Python](https://img.shields.io/badge/Agent-Python%203.8%2B%20(Zero%20Deps)-3776AB)
+
 A Material 3 Jetpack Compose Android app and zero-dependency Python Docker agent to monitor your Linux/Docker homelab server in real time and control containers from your phone.
 
 ## Download
@@ -66,7 +71,7 @@ Run this on your Linux Docker host — it downloads `server_agent.py`, generates
 curl -fsSL https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/install.sh | bash
 ```
 *(Or inspect first: `curl -fsSLO https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/install.sh && less install.sh && bash install.sh`)*
-*(Optional env flags: `API_TOKEN=... PORT=8085 READ_ONLY=true DISABLE_EXEC=true`)*
+*(Optional env flags: `HOST=0.0.0.0 PORT=8085 API_TOKEN=... READ_ONLY=true DISABLE_EXEC=true` — e.g. set `HOST=100.x.x.x` to bind only to Tailscale or `HOST=127.0.0.1` behind a reverse proxy)*
 
 ### Manual Setup
 1. Download or copy `server-agent/server_agent.py` to your Linux Docker host.

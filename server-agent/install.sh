@@ -15,6 +15,9 @@ fi
 
 # Preserve existing env settings when updating an existing installation
 if $SUDO test -f "$ENV_FILE" 2>/dev/null; then
+  if [ -z "${HOST:-}" ]; then
+    HOST="$($SUDO grep -E '^HOST=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
+  fi
   if [ -z "${PORT:-}" ]; then
     PORT="$($SUDO grep -E '^PORT=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
   fi
@@ -29,6 +32,7 @@ if $SUDO test -f "$ENV_FILE" 2>/dev/null; then
   fi
 fi
 
+HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8085}"
 READ_ONLY="${READ_ONLY:-false}"
 DISABLE_EXEC="${DISABLE_EXEC:-false}"
@@ -57,6 +61,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   if [ "$(id -u)" -eq 0 ] || [ -n "$SUDO" ]; then
     $SUDO mkdir -p "$ENV_DIR"
     $SUDO tee "$ENV_FILE" >/dev/null <<EOF
+HOST=$HOST
 PORT=$PORT
 API_TOKEN=$API_TOKEN
 READ_ONLY=$READ_ONLY
@@ -94,11 +99,17 @@ fi
 
 if [ "$USED_SYSTEMD" = false ]; then
   cd "$INSTALL_DIR"
-  nohup env PORT="$PORT" API_TOKEN="$API_TOKEN" READ_ONLY="$READ_ONLY" DISABLE_EXEC="$DISABLE_EXEC" \
+  nohup env HOST="$HOST" PORT="$PORT" API_TOKEN="$API_TOKEN" READ_ONLY="$READ_ONLY" DISABLE_EXEC="$DISABLE_EXEC" \
     python3 "$INSTALL_DIR/server_agent.py" > "$INSTALL_DIR/server_agent.log" 2>&1 &
 
-  CRON_LINE="@reboot cd $INSTALL_DIR && PORT=$PORT API_TOKEN=$API_TOKEN READ_ONLY=$READ_ONLY DISABLE_EXEC=$DISABLE_EXEC /usr/bin/python3 $INSTALL_DIR/server_agent.py > $INSTALL_DIR/server_agent.log 2>&1"
+  CRON_LINE="@reboot cd $INSTALL_DIR && HOST=$HOST PORT=$PORT API_TOKEN=$API_TOKEN READ_ONLY=$READ_ONLY DISABLE_EXEC=$DISABLE_EXEC /usr/bin/python3 $INSTALL_DIR/server_agent.py > $INSTALL_DIR/server_agent.log 2>&1"
   (crontab -l 2>/dev/null | grep -v "server_agent.py" || true; echo "$CRON_LINE") | crontab -
+fi
+
+if [ "$(id -u)" -ne 0 ] && ! id -nG "$(id -un)" | grep -qw docker; then
+  echo ""
+  echo "⚠️  User '$(id -un)' is not in the 'docker' group yet."
+  echo "   Run: sudo usermod -aG docker $(id -un) && newgrp docker"
 fi
 
 LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"

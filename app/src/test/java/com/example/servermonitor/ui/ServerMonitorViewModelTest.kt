@@ -324,6 +324,7 @@ class ServerMonitorViewModelTest {
         vm.openConfigSheet()
         val newConfig = ServerConfig(
             baseUrl = "http://192.168.1.99:8085",
+            fallbackUrl = "http://100.64.0.10:8085",
             authToken = "secret-token",
             useDemoMode = false,
             refreshIntervalSec = 10
@@ -332,7 +333,18 @@ class ServerMonitorViewModelTest {
         advanceUntilIdle()
 
         assertEquals(newConfig, store.stored)
+        assertEquals("http://100.64.0.10:8085", vm.uiState.value.serverConfig.normalizedFallbackUrl)
         assertEquals(newConfig, vm.uiState.value.serverConfig)
         assertFalse(vm.uiState.value.showConfigSheet)
+    }
+
+    @Test
+    fun lifecycleForegroundToggle_runsCleanly() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.setForegroundActive(false)
+        vm.setForegroundActive(true)
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.server)
     }
 }

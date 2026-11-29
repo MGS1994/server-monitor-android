@@ -157,7 +157,7 @@ class ServerMonitorViewModel(
         } else if (cfg.normalizedBaseUrl.isBlank()) {
             FakeServerRepository()
         } else {
-            HttpServerRepository(cfg.normalizedBaseUrl, cfg.authToken)
+            HttpServerRepository(cfg.normalizedBaseUrl, cfg.authToken, cfg.normalizedFallbackUrl)
         }
     }
 ) : ViewModel() {
@@ -191,7 +191,19 @@ class ServerMonitorViewModel(
         }
     }
 
-    private fun startRealtimeUpdates() {
+    fun setForegroundActive(active: Boolean) {
+        if (active) {
+            if (streamJob == null || streamJob?.isActive != true) {
+                refresh()
+                startRealtimeUpdates()
+            }
+        } else {
+            streamJob?.cancel()
+            streamJob = null
+        }
+    }
+
+    fun startRealtimeUpdates() {
         streamJob?.cancel()
         val intervalMs = effectiveRefreshIntervalMs()
         if (intervalMs <= 0L) return
@@ -912,20 +924,11 @@ class ServerMonitorViewModel(
                         metricsHistoryDao = db.metricsHistoryDao(),
                         alertNotifier = AndroidServerAlertNotifier(appContext),
                         onWidgetSync = { snapshot ->
-                            val running = snapshot.services.count { it.status == ServiceStatus.RUNNING }
-                            val metrics = String.format(
-                                Locale.US,
-                                "CPU %.1f%% • RAM %.1f/%.1f GB",
-                                snapshot.server.cpuUsagePercent,
-                                snapshot.server.memoryUsedGb,
-                                snapshot.server.memoryTotalGb
-                            )
+                            val latestCfg = SharedPrefsServerConfigStore(appContext).load()
                             ServerMonitorWidgetProvider.saveSnapshotAndRefresh(
                                 context = appContext,
-                                serverName = snapshot.server.name,
-                                health = snapshot.server.health.name,
-                                metrics = metrics,
-                                servicesSummary = "$running / ${snapshot.services.size} containers running"
+                                snapshot = snapshot,
+                                pinnedIds = latestCfg.pinnedServiceIds
                             )
                         }
                     ) as T

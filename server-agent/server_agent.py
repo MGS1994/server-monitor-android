@@ -27,7 +27,8 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.0.0"
+AGENT_VERSION = "2.1.0"
+HOST = os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
 TLS_CERT = os.environ.get("TLS_CERT", "").strip()
@@ -431,22 +432,27 @@ def get_container_version_and_digest(name, fallback_tag):
             "docker",
             "inspect",
             "-f",
-            '{{.Image}}|||{{index .Config.Labels "org.opencontainers.image.version"}}',
+            '{{.Image}}|||{{index .Config.Labels "org.opencontainers.image.version"}}|||{{.State.OOMKilled}}|||{{.State.ExitCode}}',
             name,
         ],
         timeout=5,
     )
     if rc != 0 or not out:
-        return fallback_tag, None
-    parts = out.split("|||", 1)
+        return fallback_tag, None, False, 0
+    parts = out.split("|||")
     image_id = parts[0].strip() if parts else ""
     raw_ver = parts[1].strip() if len(parts) > 1 else ""
+    oom_killed = (parts[2].strip().lower() == "true") if len(parts) > 2 else False
+    try:
+        exit_code = int(parts[3].strip()) if len(parts) > 3 else 0
+    except ValueError:
+        exit_code = 0
     if not raw_ver or raw_ver == "<no value>" or raw_ver.startswith("sha256:"):
-        return fallback_tag, image_id
+        return fallback_tag, image_id, oom_killed, exit_code
     # Strip leading 'v' or 'version-' and LinuxServer '-lsXXX' suffix for clean display
     clean = re.sub(r"^(version-|v)", "", raw_ver, flags=re.I)
     clean = re.sub(r"-ls\d+$", "", clean)
-    return (clean or fallback_tag), image_id
+    return (clean or fallback_tag), image_id, oom_killed, exit_code
 
 
 _SEMVER_TAG_RE = re.compile(r"^v?(\d+(?:\.\d+){0,2})$")
@@ -544,7 +550,7 @@ def get_services(include_logs=True):
     def build_service(row):
         name, image, raw_status, ports = row
         tag = image.split(":")[-1] if ":" in image else "latest"
-        current_ver, local_img_id = get_container_version_and_digest(name, tag)
+        current_ver, local_img_id, oom_killed, exit_code = get_container_version_and_digest(name, tag)
         available_update = check_image_update(image, tag, local_img_id)
         cpu, mem_mb, net_in_mbps, net_out_mbps, net_summary = stats_map.get(name, (0.0, 0, 0.0, 0.0, ""))
         health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", raw_status)
@@ -559,6 +565,8 @@ def get_services(include_logs=True):
             "healthNote": health_note,
             "extraSummary": get_extra_summary(name, mapped_status),
             "status": mapped_status,
+            "oomKilled": oom_killed,
+            "exitCode": exit_code,
             "currentVersion": current_ver,
             "availableUpdateVersion": available_update,
             "port": extract_first_host_port(ports),
@@ -1073,12 +1081,17 @@ class AgentHandler(BaseHTTPRequestHandler):
                 with open(tmp_path, "wb") as f:
                     f.write(new_code)
                 py_compile.compile(tmp_path, doraise=True)
+                bak_path = f"{self_path}.bak"
+                if os.path.isfile(self_path):
+                    shutil.copy2(self_path, bak_path)
                 os.replace(tmp_path, self_path)
                 os.chmod(self_path, 0o755)
                 self._send_json(200, {"message": "Agent updated. Restarting..."})
 
                 def _restart_self():
                     time.sleep(0.6)
+                    if os.environ.get("INVOCATION_ID"):
+                        os._exit(0)
                     os.execv(sys.executable, [sys.executable, self_path] + sys.argv[1:])
 
                 threading.Thread(target=_restart_self, daemon=True).start()
@@ -1317,12 +1330,12 @@ class AgentHandler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     _init_history_db()
     threading.Thread(target=_background_collector, daemon=True).start()
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), AgentHandler)
+    server = ThreadingHTTPServer((HOST, PORT), AgentHandler)
     scheme = "http"
     if TLS_CERT and TLS_KEY:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(certfile=TLS_CERT, keyfile=TLS_KEY)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         scheme = "https"
-    logger.info("Server Monitor Agent listening on %s://0.0.0.0:%d", scheme, PORT)
+    logger.info("Server Monitor Agent v%s listening on %s://%s:%d", AGENT_VERSION, scheme, HOST, PORT)
     server.serve_forever()
