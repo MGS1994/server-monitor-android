@@ -132,6 +132,43 @@ data class ContainerEnvVar(
 )
 
 @Immutable
+data class DockerImageInfo(
+    val id: String,
+    val repoTag: String,
+    val size: String,
+    val inUse: Boolean
+)
+
+@Immutable
+data class DockerVolumeInfo(
+    val name: String,
+    val driver: String,
+    val inUse: Boolean
+)
+
+@Immutable
+data class DockerNetworkInfo(
+    val id: String,
+    val name: String,
+    val driver: String,
+    val scope: String,
+    val inUse: Boolean
+)
+
+@Immutable
+data class DockerResourcesInfo(
+    val images: List<DockerImageInfo> = emptyList(),
+    val volumes: List<DockerVolumeInfo> = emptyList(),
+    val networks: List<DockerNetworkInfo> = emptyList()
+)
+
+@Immutable
+data class ExecResult(
+    val exitCode: Int,
+    val output: String
+)
+
+@Immutable
 data class ServiceBackupInfo(
     val hasConfig: Boolean,
     val configPath: String = "",

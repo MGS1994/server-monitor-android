@@ -762,6 +762,46 @@ def _restore_service_backup(service_id):
         raise RuntimeError(err or "tar restore failed")
 
 
+def get_docker_resources():
+    _, ps_img_out, _ = run_cmd(["docker", "ps", "-a", "--format", "{{.Image}}"], timeout=5)
+    used_images = {line.strip() for line in ps_img_out.splitlines() if line.strip()}
+    _, ps_id_out, _ = run_cmd(["docker", "ps", "-a", "--format", "{{.ImageID}}"], timeout=5)
+    used_image_ids = {line.strip() for line in ps_id_out.splitlines() if line.strip()}
+
+    _, img_out, _ = run_cmd(
+        ["docker", "images", "--format", "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}"],
+        timeout=8,
+    )
+    images = []
+    for line in img_out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            img_id, repo_tag, size = parts[0].strip(), parts[1].strip(), parts[2].strip()
+            in_use = (repo_tag in used_images) or any(uid.startswith(img_id) or img_id.startswith(uid) for uid in used_image_ids)
+            images.append({"id": img_id, "repoTag": repo_tag, "size": size, "inUse": in_use})
+
+    _, used_vol_out, _ = run_cmd(["docker", "ps", "-a", "--format", "{{.Mounts}}"], timeout=5)
+    used_vols_raw = used_vol_out
+    _, vol_out, _ = run_cmd(["docker", "volume", "ls", "--format", "{{.Name}}\t{{.Driver}}"], timeout=5)
+    volumes = []
+    for line in vol_out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            vname, vdriver = parts[0].strip(), parts[1].strip()
+            volumes.append({"name": vname, "driver": vdriver, "inUse": vname in used_vols_raw})
+
+    _, net_out, _ = run_cmd(["docker", "network", "ls", "--format", "{{.ID}}\t{{.Name}}\t{{.Driver}}\t{{.Scope}}"], timeout=5)
+    networks = []
+    for line in net_out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 4:
+            nid, nname, ndriver, nscope = [p.strip() for p in parts[:4]]
+            builtin = nname in ("bridge", "host", "none")
+            networks.append({"id": nid, "name": nname, "driver": ndriver, "scope": nscope, "inUse": builtin})
+
+    return {"images": images, "volumes": volumes, "networks": networks}
+
+
 def get_container_inspect(service_id):
     rc, out, err = run_cmd(["docker", "inspect", service_id], timeout=5)
     if rc != 0 or not out:
@@ -943,6 +983,12 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
+        if path == "/api/docker/resources":
+            try:
+                return self._send_json(200, get_docker_resources())
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
         m_backup_info = re.match(r"^/api/services/([^/]+)/backup-info$", path)
         if m_backup_info:
             service_id = m_backup_info.group(1)
@@ -1008,7 +1054,65 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
-        m = re.match(r"^/api/services/([^/]+)/(start|pause|stop|restart|update|restore)$", path)
+        if path == "/api/docker/images/delete":
+            img_id = (qs.get("id", [""])[0]).strip()
+            if not img_id:
+                return self._send_json(400, {"error": "Missing image id"})
+            rc, out, err = run_cmd(["docker", "rmi", img_id], timeout=30)
+            if rc != 0:
+                return self._send_json(500, {"error": err or "Failed to remove image"})
+            refresh_snapshot_cache()
+            return self._send_json(200, {"message": out or f"Removed image {img_id}"})
+
+        if path == "/api/docker/volumes/delete":
+            vname = (qs.get("name", [""])[0]).strip()
+            if not vname:
+                return self._send_json(400, {"error": "Missing volume name"})
+            rc, out, err = run_cmd(["docker", "volume", "rm", vname], timeout=30)
+            if rc != 0:
+                return self._send_json(500, {"error": err or "Failed to remove volume"})
+            return self._send_json(200, {"message": out or f"Removed volume {vname}"})
+
+        if path == "/api/docker/networks/delete":
+            nid = (qs.get("id", [""])[0]).strip()
+            if not nid:
+                return self._send_json(400, {"error": "Missing network id"})
+            rc, out, err = run_cmd(["docker", "network", "rm", nid], timeout=30)
+            if rc != 0:
+                return self._send_json(500, {"error": err or "Failed to remove network"})
+            return self._send_json(200, {"message": out or f"Removed network {nid}"})
+
+        m_exec = re.match(r"^/api/services/([^/]+)/exec$", path)
+        if m_exec:
+            service_id = m_exec.group(1)
+            try:
+                validate_service_id(service_id)
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw_body = self.rfile.read(min(length, 8192)).decode("utf-8") if length > 0 else "{}"
+                payload = json.loads(raw_body or "{}")
+                cmd_str = (payload.get("cmd") or "").strip()
+                if not cmd_str:
+                    return self._send_json(400, {"error": "Command cannot be empty"})
+                res = subprocess.run(
+                    ["docker", "exec", service_id, "sh", "-c", cmd_str],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                combined = ((res.stdout or "") + (res.stderr or "")).strip()
+                if len(combined) > 12000:
+                    combined = combined[:12000] + "\n... (truncated)"
+                return self._send_json(200, {"exitCode": res.returncode, "output": combined or "(no output)"})
+            except subprocess.TimeoutExpired:
+                return self._send_json(504, {"error": "Command timed out after 15s"})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m = re.match(r"^/api/services/([^/]+)/(start|pause|stop|restart|update|restore|remove)$", path)
         if not m:
             return self._send_json(404, {"error": "Not found"})
 
@@ -1044,6 +1148,12 @@ class AgentHandler(BaseHTTPRequestHandler):
                     return self._send_json(500, {"error": err or "Restart failed"})
             elif action == "restore":
                 _restore_service_backup(service_id)
+            elif action == "remove":
+                rc, _, err = run_cmd(["docker", "rm", "-f", service_id], timeout=30)
+                if rc != 0:
+                    return self._send_json(500, {"error": err or "Remove failed"})
+                refresh_snapshot_cache()
+                return self._send_json(200, {"message": f"Removed {service_id}"})
             elif action == "update":
                 if qs.get("backup", ["false"])[0].lower() in ("1", "true", "yes"):
                     _create_service_backup(service_id)

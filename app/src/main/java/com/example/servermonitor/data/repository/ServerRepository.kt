@@ -30,6 +30,18 @@ interface ServerRepository {
         Result.success(com.example.servermonitor.data.model.ServiceBackupInfo(hasConfig = false))
     suspend fun restoreServiceBackup(serviceId: String): Result<ServiceInfo> =
         Result.failure(UnsupportedOperationException("Restore not supported"))
+    suspend fun fetchDockerResources(): Result<com.example.servermonitor.data.model.DockerResourcesInfo> =
+        Result.success(com.example.servermonitor.data.model.DockerResourcesInfo())
+    suspend fun deleteDockerImage(imageId: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Not supported"))
+    suspend fun deleteDockerVolume(volumeName: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Not supported"))
+    suspend fun deleteDockerNetwork(networkId: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Not supported"))
+    suspend fun removeService(serviceId: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Not supported"))
+    suspend fun execInService(serviceId: String, command: String): Result<com.example.servermonitor.data.model.ExecResult> =
+        Result.failure(UnsupportedOperationException("Not supported"))
     suspend fun fetchServiceLogs(serviceId: String, tail: Int = 150): Result<List<String>>
     suspend fun pruneDockerImages(): Result<String>
     suspend fun fetchHostProcesses(): Result<List<HostProcess>>
@@ -389,6 +401,52 @@ class FakeServerRepository(
         delay(simulatedLatencyMs)
         server = server.copy(dockerDiskSummary = "Images: 5.2GB (0B reclaimable) • Containers: 420MB")
         return Result.success("Total reclaimed space: 1.2GB")
+    }
+
+    override suspend fun fetchDockerResources(): Result<com.example.servermonitor.data.model.DockerResourcesInfo> {
+        delay(simulatedLatencyMs / 2)
+        return Result.success(
+            com.example.servermonitor.data.model.DockerResourcesInfo(
+                images = listOf(
+                    com.example.servermonitor.data.model.DockerImageInfo("abc123", "linuxserver/jellyfin:latest", "900MB", true),
+                    com.example.servermonitor.data.model.DockerImageInfo("old999", "nginx:1.23.4", "142MB", false)
+                ),
+                volumes = listOf(
+                    com.example.servermonitor.data.model.DockerVolumeInfo("jellyfin_cache", "local", true),
+                    com.example.servermonitor.data.model.DockerVolumeInfo("unused_vol", "local", false)
+                ),
+                networks = listOf(
+                    com.example.servermonitor.data.model.DockerNetworkInfo("net1", "bridge", "bridge", "local", true),
+                    com.example.servermonitor.data.model.DockerNetworkInfo("net2", "homelab_net", "bridge", "local", false)
+                )
+            )
+        )
+    }
+
+    override suspend fun deleteDockerImage(imageId: String): Result<String> {
+        delay(simulatedLatencyMs / 2)
+        return Result.success("Removed image $imageId")
+    }
+
+    override suspend fun deleteDockerVolume(volumeName: String): Result<String> {
+        delay(simulatedLatencyMs / 2)
+        return Result.success("Removed volume $volumeName")
+    }
+
+    override suspend fun deleteDockerNetwork(networkId: String): Result<String> {
+        delay(simulatedLatencyMs / 2)
+        return Result.success("Removed network $networkId")
+    }
+
+    override suspend fun removeService(serviceId: String): Result<String> {
+        delay(simulatedLatencyMs / 2)
+        services.removeAll { it.id == serviceId }
+        return Result.success("Removed $serviceId")
+    }
+
+    override suspend fun execInService(serviceId: String, command: String): Result<com.example.servermonitor.data.model.ExecResult> {
+        delay(simulatedLatencyMs / 2)
+        return Result.success(com.example.servermonitor.data.model.ExecResult(0, "$ $command\n[demo] executed in $serviceId"))
     }
 
     override suspend fun fetchHostProcesses(): Result<List<HostProcess>> {

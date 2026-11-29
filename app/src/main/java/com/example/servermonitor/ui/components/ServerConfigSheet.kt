@@ -61,6 +61,11 @@ fun ServerConfigSheet(
     var useDemoMode by remember(currentConfig) { mutableStateOf(currentConfig.useDemoMode) }
     var alertsEnabled by remember(currentConfig) { mutableStateOf(currentConfig.alertsEnabled) }
     var refreshIntervalSec by remember(currentConfig) { mutableStateOf(currentConfig.refreshIntervalSec) }
+    var connectionMode by remember(currentConfig) { mutableStateOf(currentConfig.connectionMode) }
+    var sshHost by remember(currentConfig) { mutableStateOf(currentConfig.sshHost) }
+    var sshPort by remember(currentConfig) { mutableStateOf(currentConfig.sshPort.toString()) }
+    var sshUser by remember(currentConfig) { mutableStateOf(currentConfig.sshUser) }
+    var sshPassword by remember(currentConfig) { mutableStateOf(currentConfig.sshPassword) }
     var profiles by remember(currentConfig) { mutableStateOf(currentConfig.profiles) }
     var activeProfileId by remember(currentConfig) { mutableStateOf(currentConfig.activeProfileId) }
     var profileName by remember { mutableStateOf("") }
@@ -79,7 +84,9 @@ fun ServerConfigSheet(
     } else {
         trimmedUrl
     }
-    val urlValid = useDemoMode || normalizedUrl.startsWith("http://") || normalizedUrl.startsWith("https://")
+    val urlValid = useDemoMode ||
+        (connectionMode == com.example.servermonitor.data.repository.ConnectionMode.SSH && sshHost.isNotBlank() && sshUser.isNotBlank()) ||
+        (connectionMode == com.example.servermonitor.data.repository.ConnectionMode.AGENT && (normalizedUrl.startsWith("http://") || normalizedUrl.startsWith("https://")))
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -97,34 +104,88 @@ fun ServerConfigSheet(
                 fontWeight = FontWeight.SemiBold
             )
 
-            OutlinedTextField(
-                value = baseUrl,
-                onValueChange = {
-                    baseUrl = it
-                    activeProfileId = null
-                    if (it.isNotBlank()) useDemoMode = false
-                },
-                label = { Text("Server IP or URL") },
-                placeholder = { Text("192.168.1.100:8085 or http://192.168.1.100:8085") },
-                supportingText = {
-                    Text("Entering an IP/URL automatically switches off Demo Mode")
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.example.servermonitor.data.repository.ConnectionMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = connectionMode == mode,
+                        onClick = { connectionMode = mode },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
 
-            OutlinedTextField(
-                value = authToken,
-                onValueChange = { authToken = it },
-                label = { Text("Bearer Token (optional)") },
-                placeholder = { Text("my-secret-token") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (connectionMode == com.example.servermonitor.data.repository.ConnectionMode.AGENT) {
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = {
+                        baseUrl = it
+                        activeProfileId = null
+                        if (it.isNotBlank()) useDemoMode = false
+                    },
+                    label = { Text("Server IP or URL") },
+                    placeholder = { Text("192.168.1.100:8085 or http://192.168.1.100:8085") },
+                    supportingText = {
+                        Text("Entering an IP/URL automatically switches off Demo Mode")
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = authToken,
+                    onValueChange = { authToken = it },
+                    label = { Text("Bearer Token (optional)") },
+                    placeholder = { Text("my-secret-token") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                OutlinedTextField(
+                    value = sshHost,
+                    onValueChange = {
+                        sshHost = it
+                        if (it.isNotBlank()) useDemoMode = false
+                    },
+                    label = { Text("SSH Host / IP") },
+                    placeholder = { Text("192.168.1.7") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = sshUser,
+                        onValueChange = { sshUser = it },
+                        label = { Text("SSH User") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = sshPort,
+                        onValueChange = { sshPort = it.filter(Char::isDigit) },
+                        label = { Text("Port") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(0.6f)
+                    )
+                }
+                OutlinedTextField(
+                    value = sshPassword,
+                    onValueChange = { sshPassword = it },
+                    label = { Text("SSH Password") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             if (profiles.isNotEmpty()) {
                 Text(
@@ -267,11 +328,18 @@ fun ServerConfigSheet(
                                 profiles = profiles,
                                 activeProfileId = activeProfileId,
                                 alertsEnabled = alertsEnabled,
-                                refreshIntervalSec = refreshIntervalSec
+                                refreshIntervalSec = refreshIntervalSec,
+                                pinnedServiceIds = currentConfig.pinnedServiceIds,
+                                sortOrder = currentConfig.sortOrder,
+                                connectionMode = connectionMode,
+                                sshHost = sshHost.trim(),
+                                sshPort = sshPort.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+                                sshUser = sshUser.trim(),
+                                sshPassword = sshPassword
                             )
                         )
                     },
-                    enabled = urlValid && (useDemoMode || normalizedUrl.isNotBlank()),
+                    enabled = urlValid,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Connect")

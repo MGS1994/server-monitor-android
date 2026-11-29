@@ -240,7 +240,8 @@ fun ServerDashboardScreen(
                                 onSelectRange = viewModel::selectHistoryRange,
                                 isPruning = uiState.isPruning,
                                 onPruneDockerImages = viewModel::pruneDockerImages,
-                                onOpenHostTools = viewModel::openHostTools
+                                onOpenHostTools = viewModel::openHostTools,
+                                onOpenDockerResources = viewModel::openDockerResources
                             )
                         }
                     }
@@ -304,6 +305,27 @@ fun ServerDashboardScreen(
                                     )
                                 }
                             }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Sort:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                com.example.servermonitor.data.repository.ServiceSortOrder.entries.forEach { order ->
+                                    FilterChip(
+                                        selected = uiState.serverConfig.sortOrder == order,
+                                        onClick = { viewModel.setSortOrder(order) },
+                                        label = { Text(order.label) }
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -325,10 +347,18 @@ fun ServerDashboardScreen(
                             val webUiUrl = remember(service.id, service.status, service.port, normalizedUrl) {
                                 service.resolveWebUiUrl(normalizedUrl)
                             }
+                            val pinnedIds = uiState.serverConfig.pinnedServiceIds
+                            val pinIdx = pinnedIds.indexOf(service.id)
                             ServiceCard(
                                 service = service,
                                 webUiUrl = webUiUrl,
                                 isBusy = service.id in uiState.busyServiceIds,
+                                isPinned = pinIdx >= 0,
+                                canMoveUp = pinIdx > 0,
+                                canMoveDown = pinIdx >= 0 && pinIdx < pinnedIds.lastIndex,
+                                onTogglePin = { viewModel.togglePinService(service.id) },
+                                onMoveUp = { viewModel.movePinnedService(service.id, -1) },
+                                onMoveDown = { viewModel.movePinnedService(service.id, 1) },
                                 onClick = { viewModel.selectService(service.id) },
                                 onStartClick = { viewModel.startService(service.id) },
                                 onPauseClick = { viewModel.pauseService(service.id) },
@@ -359,6 +389,10 @@ fun ServerDashboardScreen(
             onRestart = { viewModel.restartService(selected.id) },
             onUpdate = { viewModel.requestUpdateService(selected.id) },
             onRestoreBackup = { viewModel.restoreServiceBackup(selected.id) },
+            onRemove = { viewModel.removeService(selected.id) },
+            execOutput = uiState.execOutput,
+            isExecutingCommand = uiState.isExecutingCommand,
+            onExecCommand = { cmd -> viewModel.execInService(selected.id, cmd) },
             onViewFullLogs = { viewModel.openFullLogs(selected.id) },
             onOpenWebUi = openUrl
         )
@@ -372,6 +406,18 @@ fun ServerDashboardScreen(
             isLoading = uiState.isLoadingHostTools,
             onRefresh = viewModel::refreshHostTools,
             onDismiss = viewModel::dismissHostTools
+        )
+    }
+
+    if (uiState.showDockerResourcesSheet) {
+        com.example.servermonitor.ui.components.DockerResourcesSheet(
+            resources = uiState.dockerResources,
+            isLoading = uiState.isLoadingDockerResources,
+            onRefresh = viewModel::refreshDockerResources,
+            onDeleteImage = viewModel::deleteDockerImage,
+            onDeleteVolume = viewModel::deleteDockerVolume,
+            onDeleteNetwork = viewModel::deleteDockerNetwork,
+            onDismiss = viewModel::dismissDockerResources
         )
     }
 

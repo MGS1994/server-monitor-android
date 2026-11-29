@@ -178,6 +178,97 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun fetchDockerResources(): Result<com.example.servermonitor.data.model.DockerResourcesInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("GET", "$baseUrl/api/docker/resources")
+            val imgArr = json.optJSONArray("images") ?: JSONArray()
+            val images = buildList {
+                for (i in 0 until imgArr.length()) {
+                    val o = imgArr.getJSONObject(i)
+                    add(
+                        com.example.servermonitor.data.model.DockerImageInfo(
+                            id = o.optString("id", ""),
+                            repoTag = o.optString("repoTag", ""),
+                            size = o.optString("size", ""),
+                            inUse = o.optBoolean("inUse", false)
+                        )
+                    )
+                }
+            }
+            val volArr = json.optJSONArray("volumes") ?: JSONArray()
+            val volumes = buildList {
+                for (i in 0 until volArr.length()) {
+                    val o = volArr.getJSONObject(i)
+                    add(
+                        com.example.servermonitor.data.model.DockerVolumeInfo(
+                            name = o.optString("name", ""),
+                            driver = o.optString("driver", ""),
+                            inUse = o.optBoolean("inUse", false)
+                        )
+                    )
+                }
+            }
+            val netArr = json.optJSONArray("networks") ?: JSONArray()
+            val networks = buildList {
+                for (i in 0 until netArr.length()) {
+                    val o = netArr.getJSONObject(i)
+                    add(
+                        com.example.servermonitor.data.model.DockerNetworkInfo(
+                            id = o.optString("id", ""),
+                            name = o.optString("name", ""),
+                            driver = o.optString("driver", ""),
+                            scope = o.optString("scope", ""),
+                            inUse = o.optBoolean("inUse", false)
+                        )
+                    )
+                }
+            }
+            com.example.servermonitor.data.model.DockerResourcesInfo(images, volumes, networks)
+        }
+    }
+
+    override suspend fun deleteDockerImage(imageId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(imageId, "UTF-8")
+            val json = requestJson("POST", "$baseUrl/api/docker/images/delete?id=$encoded", readTimeoutSec = 30)
+            json.optString("message", "Image deleted")
+        }
+    }
+
+    override suspend fun deleteDockerVolume(volumeName: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(volumeName, "UTF-8")
+            val json = requestJson("POST", "$baseUrl/api/docker/volumes/delete?name=$encoded", readTimeoutSec = 30)
+            json.optString("message", "Volume deleted")
+        }
+    }
+
+    override suspend fun deleteDockerNetwork(networkId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(networkId, "UTF-8")
+            val json = requestJson("POST", "$baseUrl/api/docker/networks/delete?id=$encoded", readTimeoutSec = 30)
+            json.optString("message", "Network deleted")
+        }
+    }
+
+    override suspend fun removeService(serviceId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/remove", readTimeoutSec = 30)
+            json.optString("message", "Removed $serviceId")
+        }
+    }
+
+    override suspend fun execInService(serviceId: String, command: String): Result<com.example.servermonitor.data.model.ExecResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("cmd", command).toString()
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/exec", readTimeoutSec = 20, jsonBody = body)
+            com.example.servermonitor.data.model.ExecResult(
+                exitCode = json.optInt("exitCode", 0),
+                output = json.optString("output", "")
+            )
+        }
+    }
+
     override suspend fun fetchServiceLogs(serviceId: String, tail: Int): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {
             val json = requestJson("GET", "$baseUrl/api/services/$serviceId/logs?tail=$tail")
@@ -290,7 +381,8 @@ class HttpServerRepository(
     private fun requestJson(
         method: String,
         urlString: String,
-        readTimeoutSec: Long = 15L
+        readTimeoutSec: Long = 15L,
+        jsonBody: String = "{}"
     ): JSONObject {
         val callClient = if (readTimeoutSec == 15L) {
             client
@@ -305,7 +397,7 @@ class HttpServerRepository(
             builder.header("Authorization", "Bearer $authToken")
         }
         if (method == "POST") {
-            builder.post("{}".toRequestBody("application/json".toMediaType()))
+            builder.post(jsonBody.toRequestBody("application/json".toMediaType()))
         } else {
             builder.get()
         }

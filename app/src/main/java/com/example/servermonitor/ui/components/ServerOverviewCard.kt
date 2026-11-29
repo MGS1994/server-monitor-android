@@ -61,6 +61,7 @@ fun ServerOverviewCard(
     isPruning: Boolean,
     onPruneDockerImages: () -> Unit,
     onOpenHostTools: () -> Unit,
+    onOpenDockerResources: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showPruneConfirm by remember { mutableStateOf(false) }
@@ -282,7 +283,13 @@ fun ServerOverviewCard(
                     onClick = onOpenHostTools,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Processes & Host Tools")
+                    Text("Host Tools")
+                }
+                OutlinedButton(
+                    onClick = onOpenDockerResources,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Docker Resources")
                 }
             }
 

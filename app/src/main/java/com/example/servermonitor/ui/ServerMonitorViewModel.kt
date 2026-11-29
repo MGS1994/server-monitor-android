@@ -77,7 +77,12 @@ data class ServerMonitorUiState(
     val isLoadingInspect: Boolean = false,
     val detailBackupInfo: com.example.servermonitor.data.model.ServiceBackupInfo? = null,
     val pendingBackupServiceId: String? = null,
-    val pendingBackupInfo: com.example.servermonitor.data.model.ServiceBackupInfo? = null
+    val pendingBackupInfo: com.example.servermonitor.data.model.ServiceBackupInfo? = null,
+    val showDockerResourcesSheet: Boolean = false,
+    val dockerResources: com.example.servermonitor.data.model.DockerResourcesInfo? = null,
+    val isLoadingDockerResources: Boolean = false,
+    val execOutput: String? = null,
+    val isExecutingCommand: Boolean = false
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -97,7 +102,7 @@ data class ServerMonitorUiState(
     val filteredServices: List<ServiceInfo>
         get() {
             val query = searchQuery.trim().lowercase()
-            return services.filter { service ->
+            val matched = services.filter { service ->
                 val matchesFilter = when (filter) {
                     ServiceFilter.ALL -> true
                     ServiceFilter.RUNNING -> service.status == ServiceStatus.RUNNING
@@ -109,6 +114,31 @@ data class ServerMonitorUiState(
                     service.description.lowercase().contains(query)
                 matchesFilter && matchesQuery
             }
+            val pinned = serverConfig.pinnedServiceIds
+            return when (serverConfig.sortOrder) {
+                com.example.servermonitor.data.repository.ServiceSortOrder.PINNED -> {
+                    val pinnedIndex = pinned.withIndex().associate { it.value to it.index }
+                    matched.sortedWith(
+                        compareBy<ServiceInfo> { pinnedIndex[it.id] ?: Int.MAX_VALUE }
+                    )
+                }
+                com.example.servermonitor.data.repository.ServiceSortOrder.NAME_ASC ->
+                    matched.sortedBy { it.name.lowercase() }
+                com.example.servermonitor.data.repository.ServiceSortOrder.RUNNING_FIRST ->
+                    matched.sortedBy {
+                        when (it.status) {
+                            ServiceStatus.RUNNING -> 0
+                            ServiceStatus.UPDATING -> 1
+                            ServiceStatus.PAUSED -> 2
+                            ServiceStatus.STOPPED -> 3
+                            ServiceStatus.ERROR -> 4
+                        }
+                    }
+                com.example.servermonitor.data.repository.ServiceSortOrder.CPU_DESC ->
+                    matched.sortedByDescending { it.cpuPercent }
+                com.example.servermonitor.data.repository.ServiceSortOrder.MEMORY_DESC ->
+                    matched.sortedByDescending { it.memoryMb }
+            }
         }
 }
 
@@ -119,7 +149,11 @@ class ServerMonitorViewModel(
     private val onWidgetSync: ((ServerSnapshot) -> Unit)? = null,
     private val autoRefreshIntervalMs: Long = 2_000L,
     private val repositoryFactory: (ServerConfig) -> ServerRepository = { cfg ->
-        if (cfg.useDemoMode || cfg.normalizedBaseUrl.isBlank()) {
+        if (cfg.useDemoMode) {
+            FakeServerRepository()
+        } else if (cfg.connectionMode == com.example.servermonitor.data.repository.ConnectionMode.SSH && cfg.sshHost.isNotBlank()) {
+            com.example.servermonitor.data.repository.SshServerRepository(cfg)
+        } else if (cfg.normalizedBaseUrl.isBlank()) {
             FakeServerRepository()
         } else {
             HttpServerRepository(cfg.normalizedBaseUrl, cfg.authToken)
@@ -545,6 +579,119 @@ class ServerMonitorViewModel(
         _uiState.update { it.copy(showHostToolsSheet = false) }
     }
 
+    fun openDockerResources() {
+        _uiState.update { it.copy(showDockerResourcesSheet = true) }
+        refreshDockerResources()
+    }
+
+    fun refreshDockerResources() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingDockerResources = true) }
+            repository.fetchDockerResources()
+                .onSuccess { res ->
+                    _uiState.update { it.copy(dockerResources = res, isLoadingDockerResources = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingDockerResources = false,
+                            snackbarMessage = err.message ?: "Failed to load Docker resources"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun dismissDockerResources() {
+        _uiState.update { it.copy(showDockerResourcesSheet = false) }
+    }
+
+    fun deleteDockerImage(imageId: String) {
+        viewModelScope.launch {
+            repository.deleteDockerImage(imageId)
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(snackbarMessage = msg) }
+                    refreshDockerResources()
+                    refresh()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Failed to delete image") }
+                }
+        }
+    }
+
+    fun deleteDockerVolume(volumeName: String) {
+        viewModelScope.launch {
+            repository.deleteDockerVolume(volumeName)
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(snackbarMessage = msg) }
+                    refreshDockerResources()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Failed to delete volume") }
+                }
+        }
+    }
+
+    fun deleteDockerNetwork(networkId: String) {
+        viewModelScope.launch {
+            repository.deleteDockerNetwork(networkId)
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(snackbarMessage = msg) }
+                    refreshDockerResources()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Failed to delete network") }
+                }
+        }
+    }
+
+    fun removeService(serviceId: String) {
+        viewModelScope.launch {
+            repository.removeService(serviceId)
+                .onSuccess { msg ->
+                    _uiState.update {
+                        it.copy(
+                            selectedServiceId = null,
+                            inspectInfo = null,
+                            detailBackupInfo = null,
+                            execOutput = null,
+                            snackbarMessage = msg
+                        )
+                    }
+                    refresh()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Failed to remove container") }
+                }
+        }
+    }
+
+    fun execInService(serviceId: String, command: String) {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty() || _uiState.value.isExecutingCommand) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExecutingCommand = true) }
+            repository.execInService(serviceId, trimmed)
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            isExecutingCommand = false,
+                            execOutput = "$ $trimmed (exit ${res.exitCode})\n${res.output}"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isExecutingCommand = false,
+                            execOutput = "$ $trimmed\nError: ${err.message ?: "Command failed"}"
+                        )
+                    }
+                }
+        }
+    }
+
     fun openFullLogs(serviceId: String) {
         _uiState.update { it.copy(logsServiceId = serviceId, isLoadingLogs = true, fullLogs = emptyList()) }
         refreshFullLogs()
@@ -690,6 +837,40 @@ class ServerMonitorViewModel(
 
     fun setSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun setSortOrder(sortOrder: com.example.servermonitor.data.repository.ServiceSortOrder) {
+        val updatedCfg = currentConfig.copy(sortOrder = sortOrder)
+        currentConfig = updatedCfg
+        configStore?.save(updatedCfg)
+        _uiState.update { it.copy(serverConfig = updatedCfg) }
+    }
+
+    fun togglePinService(serviceId: String) {
+        val existing = currentConfig.pinnedServiceIds.toMutableList()
+        if (serviceId in existing) {
+            existing.remove(serviceId)
+        } else {
+            existing.add(serviceId)
+        }
+        val updatedCfg = currentConfig.copy(pinnedServiceIds = existing)
+        currentConfig = updatedCfg
+        configStore?.save(updatedCfg)
+        _uiState.update { it.copy(serverConfig = updatedCfg) }
+    }
+
+    fun movePinnedService(serviceId: String, delta: Int) {
+        val existing = currentConfig.pinnedServiceIds.toMutableList()
+        val idx = existing.indexOf(serviceId)
+        if (idx == -1) return
+        val newIdx = (idx + delta).coerceIn(0, existing.lastIndex)
+        if (newIdx == idx) return
+        existing.removeAt(idx)
+        existing.add(newIdx, serviceId)
+        val updatedCfg = currentConfig.copy(pinnedServiceIds = existing)
+        currentConfig = updatedCfg
+        configStore?.save(updatedCfg)
+        _uiState.update { it.copy(serverConfig = updatedCfg) }
     }
 
     fun consumeSnackbar() {

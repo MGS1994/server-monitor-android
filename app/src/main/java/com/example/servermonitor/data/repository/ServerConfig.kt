@@ -8,6 +8,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+enum class ConnectionMode(val label: String) {
+    AGENT("Server Agent"),
+    SSH("Agentless SSH")
+}
+
+enum class ServiceSortOrder(val label: String) {
+    PINNED("Pinned"),
+    NAME_ASC("Name A–Z"),
+    RUNNING_FIRST("Running"),
+    CPU_DESC("CPU ↓"),
+    MEMORY_DESC("Memory ↓")
+}
+
 data class ServerProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -22,13 +35,22 @@ data class ServerConfig(
     val profiles: List<ServerProfile> = emptyList(),
     val activeProfileId: String? = null,
     val alertsEnabled: Boolean = true,
-    val refreshIntervalSec: Int = 2
+    val refreshIntervalSec: Int = 2,
+    val pinnedServiceIds: List<String> = emptyList(),
+    val sortOrder: ServiceSortOrder = ServiceSortOrder.PINNED,
+    val connectionMode: ConnectionMode = ConnectionMode.AGENT,
+    val sshHost: String = "",
+    val sshPort: Int = 22,
+    val sshUser: String = "mgs",
+    val sshPassword: String = ""
 ) {
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
 
     val isConfigured: Boolean
-        get() = useDemoMode || normalizedBaseUrl.startsWith("http://") || normalizedBaseUrl.startsWith("https://")
+        get() = useDemoMode ||
+            (connectionMode == ConnectionMode.SSH && sshHost.isNotBlank() && sshUser.isNotBlank()) ||
+            (connectionMode == ConnectionMode.AGENT && (normalizedBaseUrl.startsWith("http://") || normalizedBaseUrl.startsWith("https://")))
 }
 
 interface ServerConfigStore {
@@ -92,6 +114,30 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             emptyList()
         }
 
+        val pinnedJson = source.getString(KEY_PINNED_IDS, null)
+        val pinnedIds = if (!pinnedJson.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(pinnedJson)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optString(i, "").trim()
+                        if (id.isNotEmpty()) add(id)
+                    }
+                }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val sortName = source.getString(KEY_SORT_ORDER, ServiceSortOrder.PINNED.name)
+        val sortOrder = runCatching {
+            ServiceSortOrder.valueOf(sortName ?: ServiceSortOrder.PINNED.name)
+        }.getOrDefault(ServiceSortOrder.PINNED)
+
+        val modeName = source.getString(KEY_CONNECTION_MODE, ConnectionMode.AGENT.name)
+        val connectionMode = runCatching {
+            ConnectionMode.valueOf(modeName ?: ConnectionMode.AGENT.name)
+        }.getOrDefault(ConnectionMode.AGENT)
+
         return ServerConfig(
             baseUrl = source.getString(KEY_BASE_URL, "") ?: "",
             authToken = source.getString(KEY_AUTH_TOKEN, "") ?: "",
@@ -99,7 +145,14 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             profiles = profiles,
             activeProfileId = source.getString(KEY_ACTIVE_PROFILE_ID, null),
             alertsEnabled = source.getBoolean(KEY_ALERTS_ENABLED, true),
-            refreshIntervalSec = source.getInt(KEY_REFRESH_INTERVAL_SEC, 2).coerceIn(2, 60)
+            refreshIntervalSec = source.getInt(KEY_REFRESH_INTERVAL_SEC, 2).coerceIn(2, 60),
+            pinnedServiceIds = pinnedIds,
+            sortOrder = sortOrder,
+            connectionMode = connectionMode,
+            sshHost = source.getString(KEY_SSH_HOST, "") ?: "",
+            sshPort = source.getInt(KEY_SSH_PORT, 22).coerceIn(1, 65535),
+            sshUser = source.getString(KEY_SSH_USER, "mgs") ?: "mgs",
+            sshPassword = source.getString(KEY_SSH_PASSWORD, "") ?: ""
         )
     }
 
@@ -124,6 +177,13 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             .putString(KEY_ACTIVE_PROFILE_ID, config.activeProfileId)
             .putBoolean(KEY_ALERTS_ENABLED, config.alertsEnabled)
             .putInt(KEY_REFRESH_INTERVAL_SEC, config.refreshIntervalSec.coerceIn(2, 60))
+            .putString(KEY_PINNED_IDS, JSONArray(config.pinnedServiceIds).toString())
+            .putString(KEY_SORT_ORDER, config.sortOrder.name)
+            .putString(KEY_CONNECTION_MODE, config.connectionMode.name)
+            .putString(KEY_SSH_HOST, config.sshHost.trim())
+            .putInt(KEY_SSH_PORT, config.sshPort.coerceIn(1, 65535))
+            .putString(KEY_SSH_USER, config.sshUser.trim())
+            .putString(KEY_SSH_PASSWORD, config.sshPassword)
             .apply()
     }
 
@@ -137,5 +197,12 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
         const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
         const val KEY_ALERTS_ENABLED = "alerts_enabled"
         const val KEY_REFRESH_INTERVAL_SEC = "refresh_interval_sec"
+        const val KEY_PINNED_IDS = "pinned_service_ids"
+        const val KEY_SORT_ORDER = "service_sort_order"
+        const val KEY_CONNECTION_MODE = "connection_mode"
+        const val KEY_SSH_HOST = "ssh_host"
+        const val KEY_SSH_PORT = "ssh_port"
+        const val KEY_SSH_USER = "ssh_user"
+        const val KEY_SSH_PASSWORD = "ssh_password"
     }
 }

@@ -279,6 +279,39 @@ class ServerMonitorViewModelTest {
     }
 
     @Test
+    fun pinAndSortServices_reordersFilteredServices() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.togglePinService("jellyfin")
+        vm.togglePinService("sonarr")
+        vm.movePinnedService("sonarr", -1)
+
+        val ordered = vm.uiState.value.filteredServices
+        assertEquals("sonarr", ordered[0].id)
+        assertEquals("jellyfin", ordered[1].id)
+
+        vm.setSortOrder(com.example.servermonitor.data.repository.ServiceSortOrder.MEMORY_DESC)
+        val byMem = vm.uiState.value.filteredServices
+        assertTrue(byMem[0].memoryMb >= byMem[1].memoryMb)
+    }
+
+    @Test
+    fun execAndDockerResources_workInViewModel() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.execInService("jellyfin", "ls -la")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.execOutput?.contains("ls -la") == true)
+
+        vm.openDockerResources()
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.dockerResources)
+        assertTrue(vm.uiState.value.dockerResources!!.images.isNotEmpty())
+    }
+
+    @Test
     fun saveServerConfig_persistsAndClosesSheet() = runTest {
         val store = InMemoryConfigStore()
         val vm = createViewModel(store)
