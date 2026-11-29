@@ -3,7 +3,13 @@ set -euo pipefail
 
 INSTALL_DIR="${INSTALL_DIR:-$HOME/server-monitor}"
 PORT="${PORT:-8085}"
+READ_ONLY="${READ_ONLY:-false}"
+DISABLE_EXEC="${DISABLE_EXEC:-false}"
 RAW_URL="https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/server_agent.py"
+SERVICE_NAME="server-monitor-agent"
+ENV_DIR="/etc/server-monitor"
+ENV_FILE="$ENV_DIR/agent.env"
+UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
 if [ -z "${API_TOKEN:-}" ]; then
   if command -v openssl >/dev/null 2>&1; then
@@ -17,20 +23,70 @@ mkdir -p "$INSTALL_DIR"
 curl -fsSL "$RAW_URL" -o "$INSTALL_DIR/server_agent.py"
 chmod +x "$INSTALL_DIR/server_agent.py"
 
-# Stop any previously running instance
-pkill -f "$INSTALL_DIR/server_agent.py" 2>/dev/null || pkill -f "server_agent.py" 2>/dev/null || true
+# Stop any previously running manual/nohup instance
+pkill -f "$INSTALL_DIR/server_agent.py" 2>/dev/null || pkill -f "[s]erver_agent.py" 2>/dev/null || true
 
-# Start in background
-cd "$INSTALL_DIR"
-nohup env PORT="$PORT" API_TOKEN="$API_TOKEN" python3 "$INSTALL_DIR/server_agent.py" > "$INSTALL_DIR/server_agent.log" 2>&1 &
+USED_SYSTEMD=false
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  SUDO=""
+  if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+    SUDO="sudo"
+  fi
+  if [ "$(id -u)" -eq 0 ] || [ -n "$SUDO" ]; then
+    $SUDO mkdir -p "$ENV_DIR"
+    $SUDO tee "$ENV_FILE" >/dev/null <<EOF
+PORT=$PORT
+API_TOKEN=$API_TOKEN
+READ_ONLY=$READ_ONLY
+DISABLE_EXEC=$DISABLE_EXEC
+EOF
+    $SUDO chmod 600 "$ENV_FILE"
 
-# Add @reboot cron entry (avoid duplicates)
-CRON_LINE="@reboot cd $INSTALL_DIR && PORT=$PORT API_TOKEN=$API_TOKEN /usr/bin/python3 $INSTALL_DIR/server_agent.py > $INSTALL_DIR/server_agent.log 2>&1"
-(crontab -l 2>/dev/null | grep -v "server_agent.py" || true; echo "$CRON_LINE") | crontab -
+    RUN_USER="$(id -un)"
+    $SUDO tee "$UNIT_FILE" >/dev/null <<EOF
+[Unit]
+Description=Server Monitor Docker Agent
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$RUN_USER
+WorkingDirectory=$INSTALL_DIR
+EnvironmentFile=$ENV_FILE
+ExecStart=/usr/bin/python3 $INSTALL_DIR/server_agent.py
+Restart=always
+RestartSec=5
+StandardOutput=append:$INSTALL_DIR/server_agent.log
+StandardError=append:$INSTALL_DIR/server_agent.log
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    $SUDO systemctl daemon-reload
+    $SUDO systemctl enable --now "$SERVICE_NAME"
+    $SUDO systemctl restart "$SERVICE_NAME"
+    USED_SYSTEMD=true
+  fi
+fi
+
+if [ "$USED_SYSTEMD" = false ]; then
+  cd "$INSTALL_DIR"
+  nohup env PORT="$PORT" API_TOKEN="$API_TOKEN" READ_ONLY="$READ_ONLY" DISABLE_EXEC="$DISABLE_EXEC" \
+    python3 "$INSTALL_DIR/server_agent.py" > "$INSTALL_DIR/server_agent.log" 2>&1 &
+
+  CRON_LINE="@reboot cd $INSTALL_DIR && PORT=$PORT API_TOKEN=$API_TOKEN READ_ONLY=$READ_ONLY DISABLE_EXEC=$DISABLE_EXEC /usr/bin/python3 $INSTALL_DIR/server_agent.py > $INSTALL_DIR/server_agent.log 2>&1"
+  (crontab -l 2>/dev/null | grep -v "server_agent.py" || true; echo "$CRON_LINE") | crontab -
+fi
 
 LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 echo "✅ Server Monitor Agent is running!"
+if [ "$USED_SYSTEMD" = true ]; then
+  echo "   Mode        : systemd ($SERVICE_NAME, env: $ENV_FILE)"
+else
+  echo "   Mode        : nohup + @reboot cron fallback"
+fi
 echo "   Install dir : $INSTALL_DIR"
 echo "   Server URL  : http://${LAN_IP:-<YOUR_SERVER_IP>}:$PORT"
 echo "   Bearer Token: $API_TOKEN"

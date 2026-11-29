@@ -25,10 +25,13 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
+AGENT_VERSION = "1.5.0"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
 TLS_CERT = os.environ.get("TLS_CERT", "").strip()
 TLS_KEY = os.environ.get("TLS_KEY", "").strip()
+READ_ONLY = os.environ.get("READ_ONLY", "false").strip().lower() in ("1", "true", "yes")
+DISABLE_EXEC = os.environ.get("DISABLE_EXEC", "false").strip().lower() in ("1", "true", "yes")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -268,6 +271,9 @@ def get_host_metrics():
         pass
 
     return {
+        "agentVersion": AGENT_VERSION,
+        "readOnly": READ_ONLY,
+        "execDisabled": DISABLE_EXEC or READ_ONLY,
         "name": socket.gethostname(),
         "host": socket.gethostname(),
         "osInfo": f"{platform.system()} {platform.release()}",
@@ -860,6 +866,10 @@ class AgentHandler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         return auth == f"Bearer {API_TOKEN}"
 
+    def _audit(self, action, target="-"):
+        client_ip = self.client_address[0] if self.client_address else "unknown"
+        logger.info("AUDIT client=%s action=%s target=%s", client_ip, action, target)
+
     def do_GET(self):
         if not self._authorized():
             return self._send_json(401, {"error": "Unauthorized"})
@@ -1041,8 +1051,13 @@ class AgentHandler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = parse_qs(parsed.query)
 
+        if READ_ONLY:
+            self._audit("blocked_read_only", path)
+            return self._send_json(403, {"error": "Agent is running in READ_ONLY mode"})
+
         if path == "/api/docker/prune":
             try:
+                self._audit("docker_prune", "all_unused_images")
                 rc, out, err = run_cmd(["docker", "image", "prune", "-a", "-f"], timeout=120)
                 if rc != 0:
                     return self._send_json(500, {"error": err or "Prune failed"})
@@ -1058,6 +1073,7 @@ class AgentHandler(BaseHTTPRequestHandler):
             img_id = (qs.get("id", [""])[0]).strip()
             if not img_id:
                 return self._send_json(400, {"error": "Missing image id"})
+            self._audit("docker_image_delete", img_id)
             rc, out, err = run_cmd(["docker", "rmi", img_id], timeout=30)
             if rc != 0:
                 return self._send_json(500, {"error": err or "Failed to remove image"})
@@ -1068,6 +1084,7 @@ class AgentHandler(BaseHTTPRequestHandler):
             vname = (qs.get("name", [""])[0]).strip()
             if not vname:
                 return self._send_json(400, {"error": "Missing volume name"})
+            self._audit("docker_volume_delete", vname)
             rc, out, err = run_cmd(["docker", "volume", "rm", vname], timeout=30)
             if rc != 0:
                 return self._send_json(500, {"error": err or "Failed to remove volume"})
@@ -1077,6 +1094,7 @@ class AgentHandler(BaseHTTPRequestHandler):
             nid = (qs.get("id", [""])[0]).strip()
             if not nid:
                 return self._send_json(400, {"error": "Missing network id"})
+            self._audit("docker_network_delete", nid)
             rc, out, err = run_cmd(["docker", "network", "rm", nid], timeout=30)
             if rc != 0:
                 return self._send_json(500, {"error": err or "Failed to remove network"})
@@ -1085,6 +1103,9 @@ class AgentHandler(BaseHTTPRequestHandler):
         m_exec = re.match(r"^/api/services/([^/]+)/exec$", path)
         if m_exec:
             service_id = m_exec.group(1)
+            if DISABLE_EXEC:
+                self._audit("blocked_exec_disabled", service_id)
+                return self._send_json(403, {"error": "Container shell (exec) is disabled (DISABLE_EXEC=true)"})
             try:
                 validate_service_id(service_id)
                 length = int(self.headers.get("Content-Length", "0") or "0")
@@ -1093,6 +1114,7 @@ class AgentHandler(BaseHTTPRequestHandler):
                 cmd_str = (payload.get("cmd") or "").strip()
                 if not cmd_str:
                     return self._send_json(400, {"error": "Command cannot be empty"})
+                self._audit("docker_exec", f"{service_id}:{cmd_str[:120]}")
                 res = subprocess.run(
                     ["docker", "exec", service_id, "sh", "-c", cmd_str],
                     capture_output=True,
@@ -1127,6 +1149,7 @@ class AgentHandler(BaseHTTPRequestHandler):
             return self._send_json(500, {"error": str(e)})
 
         try:
+            self._audit(f"service_{action}", service_id)
             logger.info("Action %s requested for container %s", action, service_id)
             if action == "start":
                 _, status_out, _ = run_cmd(["docker", "inspect", "-f", "{{.State.Paused}}", service_id])
