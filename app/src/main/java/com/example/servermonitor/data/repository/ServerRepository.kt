@@ -42,6 +42,8 @@ interface ServerRepository {
         Result.failure(UnsupportedOperationException("Not supported"))
     suspend fun execInService(serviceId: String, command: String): Result<com.example.servermonitor.data.model.ExecResult> =
         Result.failure(UnsupportedOperationException("Not supported"))
+    suspend fun updateServerAgent(): Result<String> =
+        Result.failure(UnsupportedOperationException("Not supported"))
     suspend fun fetchServiceLogs(serviceId: String, tail: Int = 150): Result<List<String>>
     suspend fun pruneDockerImages(): Result<String>
     suspend fun fetchHostProcesses(): Result<List<HostProcess>>
@@ -447,6 +449,11 @@ class FakeServerRepository(
     override suspend fun execInService(serviceId: String, command: String): Result<com.example.servermonitor.data.model.ExecResult> {
         delay(simulatedLatencyMs / 2)
         return Result.success(com.example.servermonitor.data.model.ExecResult(0, "$ $command\n[demo] executed in $serviceId"))
+    }
+
+    override suspend fun updateServerAgent(): Result<String> {
+        delay(simulatedLatencyMs)
+        return Result.success("Agent updated (demo)")
     }
 
     override suspend fun fetchHostProcesses(): Result<List<HostProcess>> {

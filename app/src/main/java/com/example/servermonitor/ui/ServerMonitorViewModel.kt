@@ -82,7 +82,8 @@ data class ServerMonitorUiState(
     val dockerResources: com.example.servermonitor.data.model.DockerResourcesInfo? = null,
     val isLoadingDockerResources: Boolean = false,
     val execOutput: String? = null,
-    val isExecutingCommand: Boolean = false
+    val isExecutingCommand: Boolean = false,
+    val isUpdatingAgent: Boolean = false
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -686,6 +687,28 @@ class ServerMonitorViewModel(
                         it.copy(
                             isExecutingCommand = false,
                             execOutput = "$ $trimmed\nError: ${err.message ?: "Command failed"}"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun updateServerAgent() {
+        if (_uiState.value.isUpdatingAgent) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUpdatingAgent = true) }
+            repository.updateServerAgent()
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(snackbarMessage = msg) }
+                    delay(2_500L)
+                    _uiState.update { it.copy(isUpdatingAgent = false) }
+                    refresh()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isUpdatingAgent = false,
+                            snackbarMessage = err.message ?: "Agent update failed"
                         )
                     }
                 }

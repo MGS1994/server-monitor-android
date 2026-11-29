@@ -36,11 +36,21 @@ class SshServerRepository(
 
     private fun runSsh(command: String, timeoutMs: Int = 15_000): Pair<Int, String> {
         val jsch = JSch()
+        val privKey = config.sshPrivateKey.trim()
+        if (privKey.isNotEmpty()) {
+            val passphraseBytes = config.sshPassphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+            jsch.addIdentity("homelab_key", privKey.toByteArray(Charsets.UTF_8), null, passphraseBytes)
+        }
         val session = jsch.getSession(config.sshUser.trim(), config.sshHost.trim(), config.sshPort)
-        session.setPassword(config.sshPassword)
+        if (config.sshPassword.isNotEmpty()) {
+            session.setPassword(config.sshPassword)
+        }
         session.setConfig(Properties().apply {
             put("StrictHostKeyChecking", "no")
-            put("PreferredAuthentications", "password,keyboard-interactive")
+            put(
+                "PreferredAuthentications",
+                if (privKey.isNotEmpty()) "publickey,password,keyboard-interactive" else "password,keyboard-interactive"
+            )
         })
         session.connect(10_000)
         try {

@@ -2,6 +2,7 @@ package com.example.servermonitor.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,13 +14,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -27,13 +35,18 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -47,25 +60,37 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.servermonitor.data.model.ServiceStatus
 import com.example.servermonitor.data.model.resolveWebUiUrl
+import com.example.servermonitor.data.repository.ConnectionMode
+import com.example.servermonitor.data.repository.ServiceSortOrder
+import com.example.servermonitor.data.updater.AppUpdater
 import com.example.servermonitor.ui.ServerMonitorViewModel
 import com.example.servermonitor.ui.ServiceFilter
+import com.example.servermonitor.ui.components.DockerResourcesContent
+import com.example.servermonitor.ui.components.DockerResourcesSheet
+import com.example.servermonitor.ui.components.HostToolsContent
 import com.example.servermonitor.ui.components.HostToolsSheet
 import com.example.servermonitor.ui.components.ServerConfigSheet
 import com.example.servermonitor.ui.components.ServerOverviewCard
 import com.example.servermonitor.ui.components.ServiceCard
 import com.example.servermonitor.ui.components.ServiceDetailSheet
 import com.example.servermonitor.ui.components.ServiceLogsDialog
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,7 +100,10 @@ fun ServerDashboardScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var showUpdateAllConfirm by remember { mutableStateOf(false) }
+    var selectedNavTab by remember { mutableIntStateOf(0) }
+    var showServerMenu by remember { mutableStateOf(false) }
 
     val openUrl: (String) -> Unit = { url ->
         runCatching {
@@ -91,8 +119,30 @@ fun ServerDashboardScreen(
         }
     }
 
+    LaunchedEffect(selectedNavTab) {
+        when (selectedNavTab) {
+            2 -> if (uiState.dockerResources == null && !uiState.isLoadingDockerResources) {
+                viewModel.refreshDockerResources()
+            }
+            3 -> if (uiState.hostToolsInfo == null && !uiState.isLoadingHostTools) {
+                viewModel.refreshHostTools()
+            }
+        }
+    }
+
     val activeProfileName = uiState.serverConfig.profiles
         .firstOrNull { it.id == uiState.serverConfig.activeProfileId }?.name
+
+    val connectionLabel = when {
+        uiState.serverConfig.useDemoMode -> "Demo Mode"
+        uiState.serverConfig.connectionMode == ConnectionMode.SSH ->
+            "SSH • ${uiState.serverConfig.sshUser}@${uiState.serverConfig.sshHost}"
+        activeProfileName != null -> "$activeProfileName • ${uiState.serverConfig.normalizedBaseUrl}"
+        else -> uiState.serverConfig.normalizedBaseUrl
+    }
+
+    val readOnly = uiState.server?.readOnly == true
+    val execDisabled = uiState.server?.execDisabled == true
 
     Scaffold(
         topBar = {
@@ -103,35 +153,120 @@ fun ServerDashboardScreen(
                             text = "Server Monitor",
                             fontWeight = FontWeight.SemiBold
                         )
-                        Text(
-                            text = when {
-                                uiState.serverConfig.useDemoMode -> "Demo Mode"
-                                activeProfileName != null -> "$activeProfileName • ${uiState.serverConfig.normalizedBaseUrl}"
-                                else -> uiState.serverConfig.normalizedBaseUrl
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Box {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { showServerMenu = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = connectionLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ArrowDropDown,
+                                        contentDescription = "Switch server",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showServerMenu,
+                                onDismissRequest = { showServerMenu = false }
+                            ) {
+                                uiState.serverConfig.profiles.forEach { profile ->
+                                    DropdownMenuItem(
+                                        text = { Text(profile.name) },
+                                        onClick = {
+                                            showServerMenu = false
+                                            viewModel.saveServerConfig(
+                                                uiState.serverConfig.copy(
+                                                    useDemoMode = false,
+                                                    connectionMode = ConnectionMode.AGENT,
+                                                    activeProfileId = profile.id,
+                                                    baseUrl = profile.baseUrl,
+                                                    authToken = profile.authToken
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Demo Mode") },
+                                    onClick = {
+                                        showServerMenu = false
+                                        viewModel.saveServerConfig(uiState.serverConfig.copy(useDemoMode = true))
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Connection Settings...") },
+                                    onClick = {
+                                        showServerMenu = false
+                                        viewModel.openConfigSheet()
+                                    }
+                                )
+                            }
+                        }
                     }
                 },
                 actions = {
                     IconButton(onClick = { viewModel.openConfigSheet() }) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Server settings"
-                        )
+                        Icon(Icons.Default.Settings, contentDescription = "Server settings")
                     }
                     IconButton(
-                        onClick = { viewModel.refresh() },
+                        onClick = {
+                            when (selectedNavTab) {
+                                2 -> viewModel.refreshDockerResources()
+                                3 -> viewModel.refreshHostTools()
+                                else -> viewModel.refresh()
+                            }
+                        },
                         enabled = !uiState.isRefreshing
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh status"
-                        )
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
                 }
             )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedNavTab == 0,
+                    onClick = { selectedNavTab = 0 },
+                    icon = { Icon(Icons.Default.Home, contentDescription = "Overview") },
+                    label = { Text("Overview") }
+                )
+                NavigationBarItem(
+                    selected = selectedNavTab == 1,
+                    onClick = { selectedNavTab = 1 },
+                    icon = { Icon(Icons.Default.List, contentDescription = "Services") },
+                    label = { Text("Services") }
+                )
+                NavigationBarItem(
+                    selected = selectedNavTab == 2,
+                    onClick = { selectedNavTab = 2 },
+                    icon = { Icon(Icons.Default.Build, contentDescription = "Docker") },
+                    label = { Text("Docker") }
+                )
+                NavigationBarItem(
+                    selected = selectedNavTab == 3,
+                    onClick = { selectedNavTab = 3 },
+                    icon = { Icon(Icons.Default.Info, contentDescription = "Host") },
+                    label = { Text("Host") }
+                )
+            }
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { innerPadding ->
@@ -186,10 +321,14 @@ fun ServerDashboardScreen(
                 }
             }
         } else {
-            val filtered = remember(uiState.services, uiState.filter, uiState.searchQuery) {
+            val filtered = remember(uiState.services, uiState.filter, uiState.searchQuery, uiState.serverConfig) {
                 uiState.filteredServices
             }
-            val normalizedUrl = uiState.serverConfig.normalizedBaseUrl
+            val normalizedUrl = if (uiState.serverConfig.connectionMode == ConnectionMode.SSH) {
+                "http://${uiState.serverConfig.sshHost}"
+            } else {
+                uiState.serverConfig.normalizedBaseUrl
+            }
             val listState = rememberLazyListState()
 
             LaunchedEffect(listState.isScrollInProgress) {
@@ -198,7 +337,13 @@ fun ServerDashboardScreen(
 
             PullToRefreshBox(
                 isRefreshing = uiState.isRefreshing,
-                onRefresh = { viewModel.refresh() },
+                onRefresh = {
+                    when (selectedNavTab) {
+                        2 -> viewModel.refreshDockerResources()
+                        3 -> viewModel.refreshHostTools()
+                        else -> viewModel.refresh()
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -209,162 +354,281 @@ fun ServerDashboardScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    uiState.activeAlertBanner?.let { alert ->
-                        item(key = "alert_banner") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "Alert: $alert",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    if (selectedNavTab == 0) {
+                        val appVer = AppUpdater.currentVersionName(context)
+                        val agentVer = uiState.server?.agentVersion
+                        val isAgentMode = !uiState.serverConfig.useDemoMode &&
+                            uiState.serverConfig.connectionMode == ConnectionMode.AGENT
+                        val agentOutdated = isAgentMode &&
+                            uiState.server != null &&
+                            (agentVer == null || AppUpdater.isVersionNewer(appVer, agentVer))
+                        if (agentOutdated) {
+                            item(key = "agent_outdated_banner") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (agentVer == null) {
+                                                "Server agent is older than app v$appVer — update server_agent.py for all features."
+                                            } else {
+                                                "Server agent v$agentVer is older than app v$appVer — update server_agent.py."
+                                            },
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (!readOnly && agentVer != null) {
+                                                Button(
+                                                    enabled = !uiState.isUpdatingAgent,
+                                                    onClick = viewModel::updateServerAgent
+                                                ) {
+                                                    if (uiState.isUpdatingAgent) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(14.dp),
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text("Updating...")
+                                                    } else {
+                                                        Text("Update Agent")
+                                                    }
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    clipboard.setText(
+                                                        AnnotatedString(
+                                                            "curl -fsSL https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/install.sh | bash"
+                                                        )
+                                                    )
+                                                }
+                                            ) {
+                                                Text("Copy Command")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (readOnly) {
+                            item(key = "read_only_banner") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Agent is running in READ_ONLY mode (control actions disabled).",
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        uiState.activeAlertBanner?.let { alert ->
+                            item(key = "alert_banner") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Alert: $alert",
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        uiState.server?.let { server ->
+                            item(key = "server_overview") {
+                                val runningCount = uiState.services.count { it.status == ServiceStatus.RUNNING }
+                                ServerOverviewCard(
+                                    server = server,
+                                    runningCount = runningCount,
+                                    totalCount = uiState.services.size,
+                                    cpuHistory = uiState.displayedCpuHistory,
+                                    memoryHistory = uiState.displayedMemoryHistory,
+                                    selectedRange = uiState.selectedHistoryRange,
+                                    onSelectRange = viewModel::selectHistoryRange,
+                                    isPruning = uiState.isPruning,
+                                    readOnly = readOnly,
+                                    onPruneDockerImages = viewModel::pruneDockerImages,
+                                    onOpenHostTools = { selectedNavTab = 3 },
+                                    onOpenDockerResources = { selectedNavTab = 2 }
                                 )
                             }
                         }
                     }
 
-                    uiState.server?.let { server ->
-                        item(key = "server_overview") {
-                            val runningCount = uiState.services.count { it.status == ServiceStatus.RUNNING }
-                            ServerOverviewCard(
-                                server = server,
-                                runningCount = runningCount,
-                                totalCount = uiState.services.size,
-                                cpuHistory = uiState.displayedCpuHistory,
-                                memoryHistory = uiState.displayedMemoryHistory,
-                                selectedRange = uiState.selectedHistoryRange,
-                                onSelectRange = viewModel::selectHistoryRange,
-                                isPruning = uiState.isPruning,
-                                onPruneDockerImages = viewModel::pruneDockerImages,
-                                onOpenHostTools = viewModel::openHostTools,
-                                onOpenDockerResources = viewModel::openDockerResources
-                            )
-                        }
-                    }
+                    if (selectedNavTab == 1) {
+                        item(key = "services_header") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Services (${filtered.size})",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (uiState.updatableCount > 0 && !readOnly) {
+                                        FilledTonalButton(
+                                            onClick = { showUpdateAllConfirm = true },
+                                            enabled = !uiState.isUpdatingAll
+                                        ) {
+                                            Text(
+                                                if (uiState.isUpdatingAll) "Updating..."
+                                                else "Update All (${uiState.updatableCount})"
+                                            )
+                                        }
+                                    }
+                                }
 
-                    item(key = "services_header") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Services",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.SemiBold
+                                OutlinedTextField(
+                                    value = uiState.searchQuery,
+                                    onValueChange = viewModel::setSearchQuery,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    placeholder = { Text("Search services...") },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (uiState.searchQuery.isNotEmpty()) {
+                                            IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                                Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp)
                                 )
-                                if (uiState.updatableCount > 0) {
-                                    FilledTonalButton(
-                                        onClick = { showUpdateAllConfirm = true },
-                                        enabled = !uiState.isUpdatingAll
-                                    ) {
-                                        Text(
-                                            if (uiState.isUpdatingAll) "Updating..."
-                                            else "Update All (${uiState.updatableCount})"
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ServiceFilter.entries.forEach { filter ->
+                                        FilterChip(
+                                            selected = uiState.filter == filter,
+                                            onClick = { viewModel.setFilter(filter) },
+                                            label = { Text(filter.label) }
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Sort:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    ServiceSortOrder.entries.forEach { order ->
+                                        FilterChip(
+                                            selected = uiState.serverConfig.sortOrder == order,
+                                            onClick = { viewModel.setSortOrder(order) },
+                                            label = { Text(order.label) }
                                         )
                                     }
                                 }
                             }
+                        }
 
-                            OutlinedTextField(
-                                value = uiState.searchQuery,
-                                onValueChange = viewModel::setSearchQuery,
-                                modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text("Search services...") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Search, contentDescription = null)
-                                },
-                                trailingIcon = {
-                                    if (uiState.searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { viewModel.setSearchQuery("") }) {
-                                            Icon(Icons.Default.Clear, contentDescription = "Clear search")
-                                        }
-                                    }
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ServiceFilter.entries.forEach { filter ->
-                                    FilterChip(
-                                        selected = uiState.filter == filter,
-                                        onClick = { viewModel.setFilter(filter) },
-                                        label = { Text(filter.label) }
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                        if (filtered.isEmpty()) {
+                            item(key = "empty_services", contentType = "empty") {
                                 Text(
-                                    text = "Sort:",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "No services match your current filter.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 24.dp)
                                 )
-                                com.example.servermonitor.data.repository.ServiceSortOrder.entries.forEach { order ->
-                                    FilterChip(
-                                        selected = uiState.serverConfig.sortOrder == order,
-                                        onClick = { viewModel.setSortOrder(order) },
-                                        label = { Text(order.label) }
-                                    )
+                            }
+                        } else {
+                            items(
+                                items = filtered,
+                                key = { it.id },
+                                contentType = { "service_card" }
+                            ) { service ->
+                                val webUiUrl = remember(service.id, service.status, service.port, normalizedUrl) {
+                                    service.resolveWebUiUrl(normalizedUrl)
                                 }
+                                val pinnedIds = uiState.serverConfig.pinnedServiceIds
+                                val pinIdx = pinnedIds.indexOf(service.id)
+                                val onTogglePin = remember(service.id) { { viewModel.togglePinService(service.id) } }
+                                val onMoveUp = remember(service.id) { { viewModel.movePinnedService(service.id, -1) } }
+                                val onMoveDown = remember(service.id) { { viewModel.movePinnedService(service.id, 1) } }
+                                val onCardClick = remember(service.id) { { viewModel.selectService(service.id) } }
+                                val onStart = remember(service.id) { { viewModel.startService(service.id) } }
+                                val onPause = remember(service.id) { { viewModel.pauseService(service.id) } }
+                                val onStop = remember(service.id) { { viewModel.stopService(service.id) } }
+                                val onRestart = remember(service.id) { { viewModel.restartService(service.id) } }
+                                val onUpdate = remember(service.id) { { viewModel.requestUpdateService(service.id) } }
+
+                                ServiceCard(
+                                    service = service,
+                                    webUiUrl = webUiUrl,
+                                    isBusy = service.id in uiState.busyServiceIds,
+                                    readOnly = readOnly,
+                                    isPinned = pinIdx >= 0,
+                                    canMoveUp = pinIdx > 0,
+                                    canMoveDown = pinIdx >= 0 && pinIdx < pinnedIds.lastIndex,
+                                    onTogglePin = onTogglePin,
+                                    onMoveUp = onMoveUp,
+                                    onMoveDown = onMoveDown,
+                                    onClick = onCardClick,
+                                    onStartClick = onStart,
+                                    onPauseClick = onPause,
+                                    onStopClick = onStop,
+                                    onRestartClick = onRestart,
+                                    onUpdateClick = onUpdate,
+                                    onOpenWebUiClick = openUrl
+                                )
                             }
                         }
                     }
 
-                    if (filtered.isEmpty()) {
-                        item(key = "empty_services", contentType = "empty") {
-                            Text(
-                                text = "No services match your current filter.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 24.dp)
+                    if (selectedNavTab == 2) {
+                        item(key = "docker_tab") {
+                            DockerResourcesContent(
+                                resources = uiState.dockerResources,
+                                isLoading = uiState.isLoadingDockerResources,
+                                readOnly = readOnly,
+                                onRefresh = viewModel::refreshDockerResources,
+                                onDeleteImage = viewModel::deleteDockerImage,
+                                onDeleteVolume = viewModel::deleteDockerVolume,
+                                onDeleteNetwork = viewModel::deleteDockerNetwork
                             )
                         }
-                    } else {
-                        items(
-                            items = filtered,
-                            key = { it.id },
-                            contentType = { "service_card" }
-                        ) { service ->
-                            val webUiUrl = remember(service.id, service.status, service.port, normalizedUrl) {
-                                service.resolveWebUiUrl(normalizedUrl)
-                            }
-                            val pinnedIds = uiState.serverConfig.pinnedServiceIds
-                            val pinIdx = pinnedIds.indexOf(service.id)
-                            ServiceCard(
-                                service = service,
-                                webUiUrl = webUiUrl,
-                                isBusy = service.id in uiState.busyServiceIds,
-                                isPinned = pinIdx >= 0,
-                                canMoveUp = pinIdx > 0,
-                                canMoveDown = pinIdx >= 0 && pinIdx < pinnedIds.lastIndex,
-                                onTogglePin = { viewModel.togglePinService(service.id) },
-                                onMoveUp = { viewModel.movePinnedService(service.id, -1) },
-                                onMoveDown = { viewModel.movePinnedService(service.id, 1) },
-                                onClick = { viewModel.selectService(service.id) },
-                                onStartClick = { viewModel.startService(service.id) },
-                                onPauseClick = { viewModel.pauseService(service.id) },
-                                onStopClick = { viewModel.stopService(service.id) },
-                                onUpdateClick = { viewModel.requestUpdateService(service.id) },
-                                onOpenWebUiClick = openUrl
+                    }
+
+                    if (selectedNavTab == 3) {
+                        item(key = "host_tab") {
+                            HostToolsContent(
+                                server = uiState.server,
+                                processes = uiState.hostProcesses,
+                                toolsInfo = uiState.hostToolsInfo,
+                                isLoading = uiState.isLoadingHostTools,
+                                onRefresh = viewModel::refreshHostTools
                             )
                         }
                     }
@@ -380,8 +644,16 @@ fun ServerDashboardScreen(
             inspectInfo = uiState.inspectInfo,
             backupInfo = uiState.detailBackupInfo,
             isLoadingInspect = uiState.isLoadingInspect,
-            webUiUrl = selected.resolveWebUiUrl(uiState.serverConfig.normalizedBaseUrl),
+            webUiUrl = selected.resolveWebUiUrl(
+                if (uiState.serverConfig.connectionMode == ConnectionMode.SSH) {
+                    "http://${uiState.serverConfig.sshHost}"
+                } else {
+                    uiState.serverConfig.normalizedBaseUrl
+                }
+            ),
             isBusy = selected.id in uiState.busyServiceIds,
+            readOnly = readOnly,
+            execDisabled = execDisabled,
             onDismiss = viewModel::dismissServiceDetail,
             onStart = { viewModel.startService(selected.id) },
             onPause = { viewModel.pauseService(selected.id) },
@@ -410,7 +682,7 @@ fun ServerDashboardScreen(
     }
 
     if (uiState.showDockerResourcesSheet) {
-        com.example.servermonitor.ui.components.DockerResourcesSheet(
+        DockerResourcesSheet(
             resources = uiState.dockerResources,
             isLoading = uiState.isLoadingDockerResources,
             onRefresh = viewModel::refreshDockerResources,
@@ -424,8 +696,8 @@ fun ServerDashboardScreen(
     if (showUpdateAllConfirm) {
         AlertDialog(
             onDismissRequest = { showUpdateAllConfirm = false },
-            title = { Text("Update All Services?") },
-            text = { Text("This will pull and recreate ${uiState.updatableCount} services with available updates.") },
+            title = { Text("Update ${uiState.updatableCount} Services?") },
+            text = { Text("This will sequentially pull and recreate all containers with available updates.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -471,7 +743,7 @@ fun ServerDashboardScreen(
             text = {
                 val estText = info?.let {
                     String.format(
-                        java.util.Locale.US,
+                        Locale.US,
                         "Config: %s\nEstimated size: %.0f MB • Free disk: %.1f GB",
                         it.configPath,
                         it.estimatedMb,

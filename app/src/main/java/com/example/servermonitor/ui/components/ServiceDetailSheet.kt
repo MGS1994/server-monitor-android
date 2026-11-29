@@ -35,12 +35,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -60,6 +63,8 @@ fun ServiceDetailSheet(
     isLoadingInspect: Boolean,
     webUiUrl: String?,
     isBusy: Boolean,
+    readOnly: Boolean = false,
+    execDisabled: Boolean = false,
     onDismiss: () -> Unit,
     onStart: () -> Unit,
     onPause: () -> Unit,
@@ -76,6 +81,9 @@ fun ServiceDetailSheet(
 ) {
     var cmdText by remember(service.id) { mutableStateOf("") }
     var showRemoveConfirm by remember(service.id) { mutableStateOf(false) }
+    var showRestoreConfirm by remember(service.id) { mutableStateOf(false) }
+    val cmdHistory = remember(service.id) { mutableStateListOf<String>() }
+    val clipboard = LocalClipboardManager.current
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -226,8 +234,8 @@ fun ServiceDetailSheet(
             if (backupInfo?.hasBackup == true) {
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = onRestoreBackup,
-                    enabled = !isBusy,
+                    onClick = { showRestoreConfirm = true },
+                    enabled = !isBusy && !readOnly,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     val ts = backupInfo.backupTimestamp?.let { " ($it)" } ?: ""
@@ -361,72 +369,100 @@ fun ServiceDetailSheet(
 
             if (service.status == ServiceStatus.RUNNING) {
                 Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "Container Shell (docker exec)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf("ls -la", "ps aux", "df -h", "env").forEach { quick ->
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                cmdText = quick
-                                onExecCommand(quick)
-                            },
-                            label = { Text(quick) }
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = cmdText,
-                        onValueChange = { cmdText = it },
-                        placeholder = { Text("sh command, e.g. ls -la /config") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        text = "Container Shell (docker exec)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Button(
-                        enabled = cmdText.isNotBlank() && !isExecutingCommand,
-                        onClick = { onExecCommand(cmdText) }
-                    ) {
-                        if (isExecutingCommand) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Text("Run")
+                    if (execOutput != null) {
+                        TextButton(onClick = { clipboard.setText(AnnotatedString(execOutput)) }) {
+                            Text("Copy")
                         }
                     }
                 }
-                execOutput?.let { out ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                if (execDisabled) {
+                    Text(
+                        text = "Container shell is disabled by server (DISABLE_EXEC / READ_ONLY).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val chips = remember(cmdHistory.size) {
+                        (cmdHistory.toList() + listOf("ls -la", "ps aux", "df -h", "env")).distinct().take(8)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = out,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(12.dp)
+                        chips.forEach { quick ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    cmdText = quick
+                                    if (quick !in cmdHistory) cmdHistory.add(0, quick)
+                                    onExecCommand(quick)
+                                },
+                                label = { Text(quick) }
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = cmdText,
+                            onValueChange = { cmdText = it },
+                            placeholder = { Text("sh command, e.g. ls -la /config") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
                         )
+                        Button(
+                            enabled = cmdText.isNotBlank() && !isExecutingCommand,
+                            onClick = {
+                                val c = cmdText.trim()
+                                if (c.isNotEmpty() && c !in cmdHistory) cmdHistory.add(0, c)
+                                onExecCommand(c)
+                            }
+                        ) {
+                            if (isExecutingCommand) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("Run")
+                            }
+                        }
+                    }
+                    execOutput?.let { out ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            color = androidx.compose.ui.graphics.Color(0xFF070A10),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = out,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = androidx.compose.ui.graphics.Color(0xFFE2E8F0),
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            if (service.status != ServiceStatus.RUNNING) {
+            if (service.status != ServiceStatus.RUNNING && !readOnly) {
                 Spacer(modifier = Modifier.height(16.dp))
                 OutlinedButton(
                     onClick = { showRemoveConfirm = true },
@@ -442,6 +478,29 @@ fun ServiceDetailSheet(
                 }
             }
         }
+    }
+
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            title = { Text("Restore ${service.name} Backup?") },
+            text = { Text("This stops ${service.name}, extracts the latest /config backup over the current config directory, and starts the container again.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRestoreConfirm = false
+                        onRestoreBackup()
+                    }
+                ) {
+                    Text("Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showRemoveConfirm) {

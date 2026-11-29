@@ -50,6 +50,9 @@ data class ServerStatus(
     val networkInMbps: Float,
     val networkOutMbps: Float,
     val dockerDiskSummary: String? = null,
+    val agentVersion: String? = null,
+    val readOnly: Boolean = false,
+    val execDisabled: Boolean = false,
     val lastUpdatedEpochMs: Long
 ) {
     val memoryUsageFraction: Float

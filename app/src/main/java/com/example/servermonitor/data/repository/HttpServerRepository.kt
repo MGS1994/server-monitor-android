@@ -269,6 +269,13 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun updateServerAgent(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("POST", "$baseUrl/api/agent/self-update", readTimeoutSec = 30)
+            json.optString("message", "Agent updated. Restarting...")
+        }
+    }
+
     override suspend fun fetchServiceLogs(serviceId: String, tail: Int): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {
             val json = requestJson("GET", "$baseUrl/api/services/$serviceId/logs?tail=$tail")
@@ -435,6 +442,9 @@ class HttpServerRepository(
             }
         }
 
+        val agentVer = srv.optString("agentVersion", "")
+            .takeIf { it.isNotBlank() && it != "null" }
+
         val serverStatus = ServerStatus(
             name = srv.optString("name", "Server"),
             host = srv.optString("host", baseUrl),
@@ -455,6 +465,9 @@ class HttpServerRepository(
             networkInMbps = srv.optDouble("networkInMbps", 0.0).toFloat(),
             networkOutMbps = srv.optDouble("networkOutMbps", 0.0).toFloat(),
             dockerDiskSummary = dockerSummary,
+            agentVersion = agentVer,
+            readOnly = srv.optBoolean("readOnly", false),
+            execDisabled = srv.optBoolean("execDisabled", false),
             lastUpdatedEpochMs = System.currentTimeMillis()
         )
 

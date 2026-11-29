@@ -32,36 +32,44 @@ private val LightColorScheme = lightColorScheme(
 )
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFFADC6FF),
-    onPrimary = Color(0xFF002E69),
-    primaryContainer = Color(0xFF004494),
-    onPrimaryContainer = Color(0xFFD8E2FF),
-    secondary = Color(0xFFBEC6DC),
-    onSecondary = Color(0xFF283041),
-    secondaryContainer = Color(0xFF3E4759),
-    onSecondaryContainer = Color(0xFFDAE2F9),
-    tertiary = Color(0xFF6DD58C),
+    primary = Color(0xFF38BDF8),
+    onPrimary = Color(0xFF002438),
+    primaryContainer = Color(0xFF0C354E),
+    onPrimaryContainer = Color(0xFFCFEFFF),
+    secondary = Color(0xFF94A3B8),
+    onSecondary = Color(0xFF1E293B),
+    secondaryContainer = Color(0xFF1E293B),
+    onSecondaryContainer = Color(0xFFE2E8F0),
+    tertiary = Color(0xFF22C55E),
     onTertiary = Color(0xFF003915),
-    tertiaryContainer = Color(0xFF005321),
-    onTertiaryContainer = Color(0xFFC4EED0),
-    error = Color(0xFFFFB4AB),
-    errorContainer = Color(0xFF93000A),
-    onErrorContainer = Color(0xFFFFDAD6),
-    surface = Color(0xFF111318),
-    surfaceVariant = Color(0xFF44474F)
+    tertiaryContainer = Color(0xFF0D3822),
+    onTertiaryContainer = Color(0xFFBBF7D0),
+    error = Color(0xFFF87171),
+    errorContainer = Color(0xFF5C1518),
+    onErrorContainer = Color(0xFFFEE2E2),
+    background = Color(0xFF0B0F17),
+    onBackground = Color(0xFFF1F5F9),
+    surface = Color(0xFF0B0F17),
+    onSurface = Color(0xFFF1F5F9),
+    surfaceContainerLow = Color(0xFF131B29),
+    surfaceContainer = Color(0xFF162032),
+    surfaceContainerHigh = Color(0xFF1E293B),
+    surfaceVariant = Color(0xFF1E293B),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    outlineVariant = Color(0xFF283548)
 )
 
 object StatusColors {
-    val running = Color(0xFF1E8E3E)
-    val paused = Color(0xFFE37400)
-    val stopped = Color(0xFFD93025)
-    val updating = Color(0xFF1B6EF3)
+    val running = Color(0xFF22C55E)
+    val paused = Color(0xFFF59E0B)
+    val stopped = Color(0xFFEF4444)
+    val updating = Color(0xFF38BDF8)
 }
 
 @Composable
 fun ServerMonitorTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {

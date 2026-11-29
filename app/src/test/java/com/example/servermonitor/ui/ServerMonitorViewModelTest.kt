@@ -309,6 +309,10 @@ class ServerMonitorViewModelTest {
         advanceUntilIdle()
         assertNotNull(vm.uiState.value.dockerResources)
         assertTrue(vm.uiState.value.dockerResources!!.images.isNotEmpty())
+
+        vm.updateServerAgent()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isUpdatingAgent)
     }
 
     @Test

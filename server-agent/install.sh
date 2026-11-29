@@ -2,14 +2,36 @@
 set -euo pipefail
 
 INSTALL_DIR="${INSTALL_DIR:-$HOME/server-monitor}"
-PORT="${PORT:-8085}"
-READ_ONLY="${READ_ONLY:-false}"
-DISABLE_EXEC="${DISABLE_EXEC:-false}"
 RAW_URL="https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/server_agent.py"
 SERVICE_NAME="server-monitor-agent"
 ENV_DIR="/etc/server-monitor"
 ENV_FILE="$ENV_DIR/agent.env"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+
+SUDO=""
+if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+  SUDO="sudo"
+fi
+
+# Preserve existing env settings when updating an existing installation
+if $SUDO test -f "$ENV_FILE" 2>/dev/null; then
+  if [ -z "${PORT:-}" ]; then
+    PORT="$($SUDO grep -E '^PORT=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
+  fi
+  if [ -z "${API_TOKEN:-}" ]; then
+    API_TOKEN="$($SUDO grep -E '^API_TOKEN=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
+  fi
+  if [ -z "${READ_ONLY:-}" ]; then
+    READ_ONLY="$($SUDO grep -E '^READ_ONLY=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
+  fi
+  if [ -z "${DISABLE_EXEC:-}" ]; then
+    DISABLE_EXEC="$($SUDO grep -E '^DISABLE_EXEC=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
+  fi
+fi
+
+PORT="${PORT:-8085}"
+READ_ONLY="${READ_ONLY:-false}"
+DISABLE_EXEC="${DISABLE_EXEC:-false}"
 
 if [ -z "${API_TOKEN:-}" ]; then
   if command -v openssl >/dev/null 2>&1; then

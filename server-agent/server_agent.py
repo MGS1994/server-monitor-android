@@ -14,18 +14,20 @@ import json
 import logging
 import os
 import platform
+import py_compile
 import re
 import shutil
 import socket
 import sqlite3
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "1.5.0"
+AGENT_VERSION = "2.0.0"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
 TLS_CERT = os.environ.get("TLS_CERT", "").strip()
@@ -1054,6 +1056,35 @@ class AgentHandler(BaseHTTPRequestHandler):
         if READ_ONLY:
             self._audit("blocked_read_only", path)
             return self._send_json(403, {"error": "Agent is running in READ_ONLY mode"})
+
+        if path == "/api/agent/self-update":
+            try:
+                self._audit("agent_self_update", "server_agent.py")
+                raw_url = "https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/server_agent.py"
+                req = urllib.request.Request(raw_url, headers={"User-Agent": "server-monitor-agent"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    if resp.status != 200:
+                        return self._send_json(502, {"error": f"GitHub download returned HTTP {resp.status}"})
+                    new_code = resp.read()
+                if len(new_code) < 1000:
+                    return self._send_json(502, {"error": "Downloaded agent file is unexpectedly small"})
+                self_path = os.path.abspath(__file__)
+                tmp_path = f"{self_path}.tmp"
+                with open(tmp_path, "wb") as f:
+                    f.write(new_code)
+                py_compile.compile(tmp_path, doraise=True)
+                os.replace(tmp_path, self_path)
+                os.chmod(self_path, 0o755)
+                self._send_json(200, {"message": "Agent updated. Restarting..."})
+
+                def _restart_self():
+                    time.sleep(0.6)
+                    os.execv(sys.executable, [sys.executable, self_path] + sys.argv[1:])
+
+                threading.Thread(target=_restart_self, daemon=True).start()
+                return
+            except Exception as e:
+                return self._send_json(500, {"error": f"Agent self-update failed: {e}"})
 
         if path == "/api/docker/prune":
             try:

@@ -45,7 +45,7 @@ import com.example.servermonitor.data.model.ServerStatus
 import com.example.servermonitor.ui.theme.StatusColors
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HostToolsSheet(
     server: ServerStatus?,
@@ -55,17 +55,41 @@ fun HostToolsSheet(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
-
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(bottom = 28.dp)
         ) {
+            HostToolsContent(
+                server = server,
+                processes = processes,
+                toolsInfo = toolsInfo,
+                isLoading = isLoading,
+                onRefresh = onRefresh
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun HostToolsContent(
+    server: ServerStatus?,
+    processes: List<HostProcess>,
+    toolsInfo: HostToolsInfo?,
+    isLoading: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -315,7 +339,6 @@ fun HostToolsSheet(
             }
 
             Spacer(modifier = Modifier.height(4.dp))
-        }
     }
 }
 

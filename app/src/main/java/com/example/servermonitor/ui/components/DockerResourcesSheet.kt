@@ -39,6 +39,116 @@ import androidx.compose.ui.unit.dp
 import com.example.servermonitor.data.model.DockerResourcesInfo
 import com.example.servermonitor.ui.theme.StatusColors
 
+@Composable
+fun DockerResourcesContent(
+    resources: DockerResourcesInfo?,
+    isLoading: Boolean,
+    readOnly: Boolean = false,
+    onRefresh: () -> Unit,
+    onDeleteImage: (String) -> Unit,
+    onDeleteVolume: (String) -> Unit,
+    onDeleteNetwork: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Docker Resources",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            IconButton(onClick = onRefresh, enabled = !isLoading) {
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh resources")
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0 },
+                label = { Text("Images (${resources?.images?.size ?: 0})") }
+            )
+            FilterChip(
+                selected = selectedTab == 1,
+                onClick = { selectedTab = 1 },
+                label = { Text("Volumes (${resources?.volumes?.size ?: 0})") }
+            )
+            FilterChip(
+                selected = selectedTab == 2,
+                onClick = { selectedTab = 2 },
+                label = { Text("Networks (${resources?.networks?.size ?: 0})") }
+            )
+        }
+
+        if (isLoading && resources == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
+            }
+        } else if (resources != null) {
+            when (selectedTab) {
+                0 -> {
+                    if (resources.images.isEmpty()) {
+                        Text("No images found.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        resources.images.forEach { img ->
+                            ResourceRowCard(
+                                title = img.repoTag,
+                                subtitle = "${img.size} • ${img.id.take(12)}",
+                                inUse = img.inUse || readOnly,
+                                inUseLabel = if (img.inUse) "In Use" else "Read Only",
+                                onDelete = { onDeleteImage(img.id) }
+                            )
+                        }
+                    }
+                }
+                1 -> {
+                    if (resources.volumes.isEmpty()) {
+                        Text("No volumes found.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        resources.volumes.forEach { vol ->
+                            ResourceRowCard(
+                                title = vol.name,
+                                subtitle = "Driver: ${vol.driver}",
+                                inUse = vol.inUse || readOnly,
+                                inUseLabel = if (vol.inUse) "In Use" else "Read Only",
+                                onDelete = { onDeleteVolume(vol.name) }
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    if (resources.networks.isEmpty()) {
+                        Text("No networks found.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        resources.networks.forEach { net ->
+                            ResourceRowCard(
+                                title = net.name,
+                                subtitle = "${net.driver} (${net.scope})",
+                                inUse = net.inUse || readOnly,
+                                inUseLabel = if (net.inUse) "In Use" else "Read Only",
+                                onDelete = { onDeleteNetwork(net.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DockerResourcesSheet(
@@ -160,6 +270,7 @@ private fun ResourceRowCard(
     title: String,
     subtitle: String,
     inUse: Boolean,
+    inUseLabel: String = "In Use",
     onDelete: () -> Unit
 ) {
     ElevatedCard(
@@ -196,7 +307,7 @@ private fun ResourceRowCard(
                     shape = RoundedCornerShape(50)
                 ) {
                     Text(
-                        text = "In Use",
+                        text = inUseLabel,
                         color = StatusColors.running,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,

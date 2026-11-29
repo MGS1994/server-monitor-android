@@ -66,6 +66,8 @@ fun ServerConfigSheet(
     var sshPort by remember(currentConfig) { mutableStateOf(currentConfig.sshPort.toString()) }
     var sshUser by remember(currentConfig) { mutableStateOf(currentConfig.sshUser) }
     var sshPassword by remember(currentConfig) { mutableStateOf(currentConfig.sshPassword) }
+    var sshPrivateKey by remember(currentConfig) { mutableStateOf(currentConfig.sshPrivateKey) }
+    var sshPassphrase by remember(currentConfig) { mutableStateOf(currentConfig.sshPassphrase) }
     var profiles by remember(currentConfig) { mutableStateOf(currentConfig.profiles) }
     var activeProfileId by remember(currentConfig) { mutableStateOf(currentConfig.activeProfileId) }
     var profileName by remember { mutableStateOf("") }
@@ -179,12 +181,32 @@ fun ServerConfigSheet(
                 OutlinedTextField(
                     value = sshPassword,
                     onValueChange = { sshPassword = it },
-                    label = { Text("SSH Password") },
+                    label = { Text("SSH Password (optional if using key)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = sshPrivateKey,
+                    onValueChange = { sshPrivateKey = it },
+                    label = { Text("SSH Private Key (Ed25519 / RSA, optional)") },
+                    placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (sshPrivateKey.isNotBlank()) {
+                    OutlinedTextField(
+                        value = sshPassphrase,
+                        onValueChange = { sshPassphrase = it },
+                        label = { Text("Key Passphrase (optional)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             if (profiles.isNotEmpty()) {
@@ -335,7 +357,9 @@ fun ServerConfigSheet(
                                 sshHost = sshHost.trim(),
                                 sshPort = sshPort.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
                                 sshUser = sshUser.trim(),
-                                sshPassword = sshPassword
+                                sshPassword = sshPassword,
+                                sshPrivateKey = sshPrivateKey,
+                                sshPassphrase = sshPassphrase
                             )
                         )
                     },

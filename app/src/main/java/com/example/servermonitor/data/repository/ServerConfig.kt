@@ -42,7 +42,9 @@ data class ServerConfig(
     val sshHost: String = "",
     val sshPort: Int = 22,
     val sshUser: String = "mgs",
-    val sshPassword: String = ""
+    val sshPassword: String = "",
+    val sshPrivateKey: String = "",
+    val sshPassphrase: String = ""
 ) {
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
@@ -152,7 +154,9 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             sshHost = source.getString(KEY_SSH_HOST, "") ?: "",
             sshPort = source.getInt(KEY_SSH_PORT, 22).coerceIn(1, 65535),
             sshUser = source.getString(KEY_SSH_USER, "mgs") ?: "mgs",
-            sshPassword = source.getString(KEY_SSH_PASSWORD, "") ?: ""
+            sshPassword = source.getString(KEY_SSH_PASSWORD, "") ?: "",
+            sshPrivateKey = source.getString(KEY_SSH_PRIVATE_KEY, "") ?: "",
+            sshPassphrase = source.getString(KEY_SSH_PASSPHRASE, "") ?: ""
         )
     }
 
@@ -184,6 +188,8 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             .putInt(KEY_SSH_PORT, config.sshPort.coerceIn(1, 65535))
             .putString(KEY_SSH_USER, config.sshUser.trim())
             .putString(KEY_SSH_PASSWORD, config.sshPassword)
+            .putString(KEY_SSH_PRIVATE_KEY, config.sshPrivateKey)
+            .putString(KEY_SSH_PASSPHRASE, config.sshPassphrase)
             .apply()
     }
 
@@ -204,5 +210,7 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
         const val KEY_SSH_PORT = "ssh_port"
         const val KEY_SSH_USER = "ssh_user"
         const val KEY_SSH_PASSWORD = "ssh_password"
+        const val KEY_SSH_PRIVATE_KEY = "ssh_private_key"
+        const val KEY_SSH_PASSPHRASE = "ssh_passphrase"
     }
 }
