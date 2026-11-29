@@ -6,6 +6,24 @@ A Material 3 Jetpack Compose Android app and zero-dependency Python Docker agent
 
 Grab the latest pre-built Android APK (`server-monitor-v*.apk`) and `server_agent.py` from **[GitHub Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)**.
 
+## Requirements
+
+- **Android:** Android 8.0+ (API 26+)
+- **Linux Docker Host:** Python 3.8+, Docker CLI, and your user in the `docker` group (`sudo usermod -aG docker $USER`)
+- **Why does `server_agent.py` run natively on the host?** Running directly on the host lets the agent read `/proc` CPU/RAM/network stats, mounted local/cloud drives, `tailscale status`, and `docker compose` files without extra container privileges (or you can skip the agent completely and use **Agentless SSH Mode**).
+
+## Choose Your Connection Mode
+
+| Feature | Server Agent (`server_agent.py`) | Agentless SSH |
+| --- | :---: | :---: |
+| Live Dashboard, CPU/RAM/Disk & Controls | Yes | Yes |
+| Container Logs, Inspector, `docker exec` & Resources | Yes | Yes |
+| Real-Time SSE Streaming | Yes | Polling (`2s`–`1m`) |
+| `1h` / `24h` / `7d` SQLite History Charts | Yes | Live sparklines only |
+| Pre-Update `/config` Backup & Restore | Yes | — |
+| Pinned-Tag & `:latest` Update Detection | Yes | — |
+| `READ_ONLY` / `DISABLE_EXEC` Guardrails | Yes | Host SSH user permissions |
+
 ## Screenshots
 
 | Overview (Bento Gauges) | Services (Pin, Sort & 1-Tap Pills) | Docker Resources |
@@ -62,6 +80,13 @@ curl -fsSL https://raw.githubusercontent.com/MGS1994/server-monitor-android/main
    sudo ufw allow 8085/tcp
    ```
 
+### Uninstall Agent
+```bash
+sudo systemctl disable --now server-monitor-agent 2>/dev/null || pkill -f server_agent.py || true
+sudo rm -rf /etc/systemd/system/server-monitor-agent.service /etc/server-monitor ~/server-monitor
+sudo systemctl daemon-reload 2>/dev/null || true
+```
+
 ---
 
 ## 2. Android App Installation
@@ -69,6 +94,7 @@ curl -fsSL https://raw.githubusercontent.com/MGS1994/server-monitor-android/main
 ### Option A: Install Pre-built APK (or use In-App Updater / Obtainium)
 1. Download `server-monitor-v2.0.0.apk` from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
 2. Open it in your phone's **Files** app and allow **Install unknown apps** if prompted.
+   - *Note on Google Play Protect:* Because this APK is distributed directly via GitHub Releases rather than the Play Store, Android may show *"Unrecognized app"*. Tap **More details → Install anyway** (or build directly from source below).
 
 ### Option B: Build from Source
 Requirements: JDK 17 and Android SDK (API 35).
@@ -84,11 +110,17 @@ The APK will be generated at:
 
 ## 3. Connecting the App
 
+### Option A: Server Agent Mode (Recommended)
 1. Open **Server Monitor** on your phone and tap the **Settings (gear)** icon in the top-right bar.
-2. Enter your **Server IP or URL** (e.g. `http://192.168.1.100:8085` or your Tailscale IP `http://100.x.x.x:8085`).
+2. Keep **Server Agent** selected and enter your **Server IP or URL** (e.g. `http://192.168.1.100:8085` or your Tailscale IP `http://100.x.x.x:8085`).
 3. Enter the **Bearer Token** matching your `API_TOKEN`.
 4. *(Optional)* Enter a **Profile Name** (e.g. `Home Wi-Fi`) and tap **Save Profile**.
 5. Tap **Connect**.
+
+### Option B: Agentless SSH Mode (No Server Install Needed)
+1. Open **Settings (gear)** and switch the top chip to **Agentless SSH**.
+2. Enter your **SSH Host / IP**, **SSH User**, **Port** (default `22`), and either your **SSH Password** or paste an **Ed25519 / RSA Private Key** (with optional passphrase).
+3. Tap **Connect**.
 
 ---
 
