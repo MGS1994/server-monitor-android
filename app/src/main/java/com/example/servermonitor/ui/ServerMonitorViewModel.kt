@@ -83,7 +83,18 @@ data class ServerMonitorUiState(
     val isLoadingDockerResources: Boolean = false,
     val execOutput: String? = null,
     val isExecutingCommand: Boolean = false,
-    val isUpdatingAgent: Boolean = false
+    val isUpdatingAgent: Boolean = false,
+    val groupByCompose: Boolean = false,
+    val pendingCascadeRestartServiceId: String? = null,
+    val pendingCascadeDependents: List<String> = emptyList(),
+    val showDiskCleanupDialog: Boolean = false,
+    val isLoadingDiskCleanup: Boolean = false,
+    val isExecutingDiskCleanup: Boolean = false,
+    val diskCleanupPreview: com.example.servermonitor.data.model.DiskCleanupPreview? = null,
+    val isCheckingDockerUpdates: Boolean = false,
+    val alertsMutedUntilMs: Long = 0L,
+    val backgroundAlertsEnabled: Boolean = true,
+    val backgroundIntervalMinutes: Long = 15L
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -149,6 +160,7 @@ class ServerMonitorViewModel(
     private val alertNotifier: ServerAlertNotifier? = null,
     private val onWidgetSync: ((ServerSnapshot) -> Unit)? = null,
     private val autoRefreshIntervalMs: Long = 2_000L,
+    private val appContext: Context? = null,
     private val repositoryFactory: (ServerConfig) -> ServerRepository = { cfg ->
         if (cfg.useDemoMode) {
             FakeServerRepository()
@@ -173,7 +185,12 @@ class ServerMonitorViewModel(
     private var pendingSnapshot: ServerSnapshot? = null
 
     private val _uiState = MutableStateFlow(
-        ServerMonitorUiState(serverConfig = currentConfig)
+        ServerMonitorUiState(
+            serverConfig = currentConfig,
+            alertsMutedUntilMs = appContext?.let { com.example.servermonitor.notifications.AlertPreferences.getMutedUntilEpochMs(it) } ?: 0L,
+            backgroundAlertsEnabled = appContext?.let { com.example.servermonitor.notifications.AlertPreferences.isBackgroundAlertsEnabled(it) } ?: true,
+            backgroundIntervalMinutes = appContext?.let { com.example.servermonitor.notifications.AlertPreferences.getIntervalMinutes(it) } ?: 15L
+        )
     )
     val uiState: StateFlow<ServerMonitorUiState> = _uiState.asStateFlow()
 
@@ -382,6 +399,10 @@ class ServerMonitorViewModel(
     }
 
     private fun evaluateAlerts(snapshot: ServerSnapshot): String? {
+        if (System.currentTimeMillis() < _uiState.value.alertsMutedUntilMs) {
+            snapshot.services.forEach { lastServiceStatuses[it.id] = it.status }
+            return null
+        }
         val alerts = mutableListOf<String>()
         val server = snapshot.server
 
@@ -479,6 +500,40 @@ class ServerMonitorViewModel(
             successVerb = "Restarted",
             optimisticStatus = ServiceStatus.UPDATING
         ) { repository.restartService(serviceId) }
+    }
+
+    fun requestRestartService(serviceId: String) {
+        val allServices = _uiState.value.services
+        val dependents = allServices.filter { other ->
+            other.id != serviceId && (
+                other.networkParent == serviceId ||
+                    other.dependsOn.any { it.equals(serviceId, ignoreCase = true) }
+                )
+        }.map { it.name }
+        if (dependents.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    pendingCascadeRestartServiceId = serviceId,
+                    pendingCascadeDependents = dependents
+                )
+            }
+        } else {
+            restartService(serviceId)
+        }
+    }
+
+    fun confirmCascadeRestart() {
+        val id = _uiState.value.pendingCascadeRestartServiceId ?: return
+        _uiState.update { it.copy(pendingCascadeRestartServiceId = null, pendingCascadeDependents = emptyList()) }
+        restartService(id)
+    }
+
+    fun dismissCascadeRestart() {
+        _uiState.update { it.copy(pendingCascadeRestartServiceId = null, pendingCascadeDependents = emptyList()) }
+    }
+
+    fun toggleComposeGrouping() {
+        _uiState.update { it.copy(groupByCompose = !it.groupByCompose) }
     }
 
     fun updateService(serviceId: String, createBackup: Boolean = false) {
@@ -912,6 +967,109 @@ class ServerMonitorViewModel(
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
+    fun openDiskCleanupPreview() {
+        if (_uiState.value.isLoadingDiskCleanup) return
+        _uiState.update { it.copy(showDiskCleanupDialog = true, isLoadingDiskCleanup = true, diskCleanupPreview = null) }
+        viewModelScope.launch {
+            repository.fetchDiskCleanupPreview()
+                .onSuccess { preview ->
+                    _uiState.update { it.copy(isLoadingDiskCleanup = false, diskCleanupPreview = preview) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingDiskCleanup = false,
+                            showDiskCleanupDialog = false,
+                            snackbarMessage = err.message ?: "Failed to inspect disk cleanup items"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun dismissDiskCleanup() {
+        _uiState.update { it.copy(showDiskCleanupDialog = false, diskCleanupPreview = null) }
+    }
+
+    fun executeDiskCleanup(itemIds: List<String>) {
+        if (itemIds.isEmpty() || _uiState.value.isExecutingDiskCleanup) return
+        _uiState.update { it.copy(isExecutingDiskCleanup = true) }
+        viewModelScope.launch {
+            repository.executeDiskCleanup(itemIds)
+                .onSuccess { msg ->
+                    _uiState.update {
+                        it.copy(
+                            isExecutingDiskCleanup = false,
+                            showDiskCleanupDialog = false,
+                            diskCleanupPreview = null,
+                            snackbarMessage = msg
+                        )
+                    }
+                    refresh()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isExecutingDiskCleanup = false,
+                            snackbarMessage = err.message ?: "Disk cleanup failed"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun checkDockerUpdates() {
+        if (_uiState.value.isCheckingDockerUpdates) return
+        _uiState.update { it.copy(isCheckingDockerUpdates = true) }
+        viewModelScope.launch {
+            repository.checkDockerUpdates()
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(isCheckingDockerUpdates = false, snackbarMessage = msg) }
+                    refresh()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCheckingDockerUpdates = false,
+                            snackbarMessage = err.message ?: "Failed to check image updates"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun muteAlertsForHours(hours: Int) {
+        val ctx = appContext
+        val until = if (hours <= 0) 0L else System.currentTimeMillis() + hours * 3_600_000L
+        if (ctx != null) {
+            com.example.servermonitor.notifications.AlertPreferences.muteForHours(ctx, hours)
+        }
+        val msg = if (hours <= 0) "Alerts unmuted" else "Alerts muted for ${hours}h"
+        _uiState.update {
+            it.copy(
+                alertsMutedUntilMs = until,
+                activeAlertBanner = if (hours > 0) null else it.activeAlertBanner,
+                snackbarMessage = msg
+            )
+        }
+    }
+
+    fun setBackgroundAlerts(enabled: Boolean, intervalMinutes: Long) {
+        val ctx = appContext
+        if (ctx != null) {
+            com.example.servermonitor.notifications.AlertPreferences.setBackgroundAlertsEnabled(ctx, enabled)
+            com.example.servermonitor.notifications.AlertPreferences.setIntervalMinutes(ctx, intervalMinutes)
+            com.example.servermonitor.notifications.BackgroundHealthWorker.syncSchedule(ctx)
+        }
+        _uiState.update {
+            it.copy(
+                backgroundAlertsEnabled = enabled,
+                backgroundIntervalMinutes = intervalMinutes.coerceAtLeast(15L),
+                snackbarMessage = if (enabled) "Background health checks enabled (every ${intervalMinutes}m)" else "Background health checks disabled"
+            )
+        }
+    }
+
     companion object {
         fun factory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -923,6 +1081,7 @@ class ServerMonitorViewModel(
                         configStore = SharedPrefsServerConfigStore(appContext),
                         metricsHistoryDao = db.metricsHistoryDao(),
                         alertNotifier = AndroidServerAlertNotifier(appContext),
+                        appContext = appContext,
                         onWidgetSync = { snapshot ->
                             val latestCfg = SharedPrefsServerConfigStore(appContext).load()
                             ServerMonitorWidgetProvider.saveSnapshotAndRefresh(

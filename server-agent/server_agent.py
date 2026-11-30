@@ -27,7 +27,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.2.0"
+AGENT_VERSION = "2.3.0"
 HOST = os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -432,13 +432,13 @@ def get_container_version_and_digest(name, fallback_tag):
             "docker",
             "inspect",
             "-f",
-            '{{.Image}}|||{{index .Config.Labels "org.opencontainers.image.version"}}|||{{.State.OOMKilled}}|||{{.State.ExitCode}}',
+            '{{.Image}}|||{{index .Config.Labels "org.opencontainers.image.version"}}|||{{.State.OOMKilled}}|||{{.State.ExitCode}}|||{{index .Config.Labels "com.docker.compose.project"}}|||{{.HostConfig.NetworkMode}}|||{{index .Config.Labels "com.docker.compose.depends_on"}}',
             name,
         ],
         timeout=5,
     )
     if rc != 0 or not out:
-        return fallback_tag, None, False, 0
+        return fallback_tag, None, False, 0, None, None, []
     parts = out.split("|||")
     image_id = parts[0].strip() if parts else ""
     raw_ver = parts[1].strip() if len(parts) > 1 else ""
@@ -447,12 +447,31 @@ def get_container_version_and_digest(name, fallback_tag):
         exit_code = int(parts[3].strip()) if len(parts) > 3 else 0
     except ValueError:
         exit_code = 0
+
+    raw_project = parts[4].strip() if len(parts) > 4 else ""
+    compose_project = None if (not raw_project or raw_project == "<no value>") else raw_project
+
+    raw_net_mode = parts[5].strip() if len(parts) > 5 else ""
+    network_parent = None
+    if raw_net_mode.startswith("container:"):
+        parent_ref = raw_net_mode.split(":", 1)[1].strip()
+        if parent_ref:
+            network_parent = parent_ref
+
+    raw_depends = parts[6].strip() if len(parts) > 6 else ""
+    depends_on = []
+    if raw_depends and raw_depends != "<no value>":
+        for entry in raw_depends.split(","):
+            svc_name = entry.split(":", 1)[0].strip()
+            if svc_name and svc_name not in depends_on:
+                depends_on.append(svc_name)
+
     if not raw_ver or raw_ver == "<no value>" or raw_ver.startswith("sha256:"):
-        return fallback_tag, image_id, oom_killed, exit_code
+        return fallback_tag, image_id, oom_killed, exit_code, compose_project, network_parent, depends_on
     # Strip leading 'v' or 'version-' and LinuxServer '-lsXXX' suffix for clean display
     clean = re.sub(r"^(version-|v)", "", raw_ver, flags=re.I)
     clean = re.sub(r"-ls\d+$", "", clean)
-    return (clean or fallback_tag), image_id, oom_killed, exit_code
+    return (clean or fallback_tag), image_id, oom_killed, exit_code, compose_project, network_parent, depends_on
 
 
 _SEMVER_TAG_RE = re.compile(r"^v?(\d+(?:\.\d+){0,2})$")
@@ -550,7 +569,7 @@ def get_services(include_logs=True):
     def build_service(row):
         name, image, raw_status, ports = row
         tag = image.split(":")[-1] if ":" in image else "latest"
-        current_ver, local_img_id, oom_killed, exit_code = get_container_version_and_digest(name, tag)
+        current_ver, local_img_id, oom_killed, exit_code, compose_project, network_parent, depends_on = get_container_version_and_digest(name, tag)
         available_update = check_image_update(image, tag, local_img_id)
         cpu, mem_mb, net_in_mbps, net_out_mbps, net_summary = stats_map.get(name, (0.0, 0, 0.0, 0.0, ""))
         health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", raw_status)
@@ -567,6 +586,9 @@ def get_services(include_logs=True):
             "status": mapped_status,
             "oomKilled": oom_killed,
             "exitCode": exit_code,
+            "composeProject": compose_project,
+            "networkParent": network_parent,
+            "dependsOn": depends_on,
             "currentVersion": current_ver,
             "availableUpdateVersion": available_update,
             "port": extract_first_host_port(ports),
@@ -776,6 +798,254 @@ def _restore_service_backup(service_id):
     run_cmd(["docker", "start", service_id], timeout=30)
     if rc != 0:
         raise RuntimeError(err or "tar restore failed")
+
+
+def _format_bytes(num_bytes):
+    b = max(0, int(num_bytes or 0))
+    if b >= 1024 ** 3:
+        return f"{b / (1024 ** 3):.2f} GB"
+    if b >= 1024 ** 2:
+        return f"{b / (1024 ** 2):.1f} MB"
+    if b >= 1024:
+        return f"{b / 1024:.0f} KB"
+    return f"{b} B"
+
+
+def _parse_docker_size(size_str):
+    s = (size_str or "").strip()
+    m = re.match(r"^([\d.]+)\s*(B|kB|KB|MB|GB|TB|KiB|MiB|GiB|TiB)?", s, re.I)
+    if not m:
+        return 0
+    val = float(m.group(1))
+    unit = (m.group(2) or "B").lower()
+    mult = {
+        "b": 1,
+        "kb": 1000,
+        "kib": 1024,
+        "mb": 1000 ** 2,
+        "mib": 1024 ** 2,
+        "gb": 1000 ** 3,
+        "gib": 1024 ** 3,
+        "tb": 1000 ** 4,
+        "tib": 1024 ** 4,
+    }.get(unit, 1)
+    return int(val * mult)
+
+
+def get_disk_cleanup_preview():
+    items = []
+    # 1. Inspect Docker images (unused vs in use)
+    _, ps_img_out, _ = run_cmd(["docker", "ps", "-a", "--format", "{{.Image}}"], timeout=5)
+    used_images = {line.strip() for line in ps_img_out.splitlines() if line.strip()}
+    _, img_out, _ = run_cmd(["docker", "images", "--format", "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}"], timeout=8)
+    dangling_lines, unused_lines, in_use_lines = [], [], []
+    dangling_bytes, unused_bytes, in_use_bytes = 0, 0, 0
+    for line in img_out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        img_id, repo_tag, size_str = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        sz = _parse_docker_size(size_str)
+        if repo_tag == "<none>:<none>":
+            dangling_lines.append(f"• {img_id[:12]} ({size_str})")
+            dangling_bytes += sz
+        elif repo_tag in used_images or repo_tag.removesuffix(":latest") in used_images:
+            in_use_lines.append(f"• {repo_tag} ({size_str})")
+            in_use_bytes += sz
+        else:
+            unused_lines.append(f"• {repo_tag} ({size_str})")
+            unused_bytes += sz
+
+    if dangling_lines:
+        items.append({
+            "id": "dangling_images",
+            "category": "docker_images",
+            "title": f"Dangling Images ({len(dangling_lines)})",
+            "detail": "\n".join(dangling_lines),
+            "sizeBytes": dangling_bytes,
+            "sizeFormatted": _format_bytes(dangling_bytes),
+            "inUse": False,
+            "canClean": True,
+            "selectedByDefault": True,
+        })
+    if unused_lines:
+        items.append({
+            "id": "unused_images",
+            "category": "docker_images",
+            "title": f"Unused Tagged Images ({len(unused_lines)})",
+            "detail": "\n".join(unused_lines),
+            "sizeBytes": unused_bytes,
+            "sizeFormatted": _format_bytes(unused_bytes),
+            "inUse": False,
+            "canClean": True,
+            "selectedByDefault": False,
+        })
+    if in_use_lines:
+        items.append({
+            "id": "active_images_info",
+            "category": "docker_images",
+            "title": f"Active Images ({len(in_use_lines)})",
+            "detail": "\n".join(in_use_lines),
+            "sizeBytes": in_use_bytes,
+            "sizeFormatted": _format_bytes(in_use_bytes),
+            "inUse": True,
+            "canClean": False,
+            "selectedByDefault": False,
+        })
+
+    # 2. Stopped containers
+    _, stopped_out, _ = run_cmd(
+        ["docker", "ps", "-a", "--filter", "status=exited", "--filter", "status=created", "--format", "{{.Names}}\t{{.Status}}\t{{.Size}}"],
+        timeout=5,
+    )
+    stopped_lines = []
+    for line in stopped_out.splitlines():
+        parts = line.split("\t")
+        if parts and parts[0].strip():
+            st = parts[1].strip() if len(parts) > 1 else "Exited"
+            sz = parts[2].strip() if len(parts) > 2 else ""
+            stopped_lines.append(f"• {parts[0].strip()} ({st}{', ' + sz if sz else ''})")
+    if stopped_lines:
+        items.append({
+            "id": "stopped_containers",
+            "category": "docker_containers",
+            "title": f"Stopped Containers ({len(stopped_lines)})",
+            "detail": "\n".join(stopped_lines),
+            "sizeBytes": 0,
+            "sizeFormatted": "Container RW layer",
+            "inUse": False,
+            "canClean": True,
+            "selectedByDefault": False,
+        })
+
+    # 3. Unused Docker volumes
+    _, unused_vol_out, _ = run_cmd(["docker", "volume", "ls", "-q", "-f", "dangling=true"], timeout=5)
+    unused_vols = [v.strip() for v in unused_vol_out.splitlines() if v.strip()]
+    if unused_vols:
+        items.append({
+            "id": "unused_volumes",
+            "category": "docker_volumes",
+            "title": f"Unused Volumes ({len(unused_vols)})",
+            "detail": "\n".join(f"• {v}" for v in unused_vols[:40]),
+            "sizeBytes": 0,
+            "sizeFormatted": "Unreferenced volumes",
+            "inUse": False,
+            "canClean": True,
+            "selectedByDefault": False,
+        })
+
+    # 4. Docker build cache
+    _, df_out, _ = run_cmd(["docker", "system", "df", "--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}"], timeout=8)
+    for line in df_out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and "build cache" in parts[0].lower():
+            reclaim_str = parts[2].split("(")[0].strip()
+            bc_bytes = _parse_docker_size(reclaim_str)
+            if bc_bytes > 0:
+                items.append({
+                    "id": "build_cache",
+                    "category": "docker_build_cache",
+                    "title": "Docker Build Cache",
+                    "detail": f"• Reclaimable build cache: {parts[2].strip()}",
+                    "sizeBytes": bc_bytes,
+                    "sizeFormatted": _format_bytes(bc_bytes),
+                    "inUse": False,
+                    "canClean": True,
+                    "selectedByDefault": True,
+                })
+
+    # 5. Systemd journal logs
+    rc_j, j_out, _ = run_cmd(["journalctl", "--disk-usage"], timeout=5)
+    if rc_j == 0 and j_out:
+        m_j = re.search(r"take up ([\d.]+\s*[KMGT]?i?B)", j_out, re.I)
+        j_str = m_j.group(1) if m_j else "Logs"
+        j_bytes = _parse_docker_size(j_str) if m_j else 0
+        items.append({
+            "id": "journal_logs",
+            "category": "journal",
+            "title": "Systemd Journal Logs (vacuum >7d)",
+            "detail": f"• Current journal size: {j_str}\n• Will keep last 7 days and remove older entries",
+            "sizeBytes": j_bytes,
+            "sizeFormatted": j_str,
+            "inUse": False,
+            "canClean": True,
+            "selectedByDefault": True,
+        })
+
+    # 6. Backup files (server_agent.py.bak + backups/*.tar.gz / *.bak)
+    backup_lines = []
+    backup_bytes = 0
+    agent_bak = f"{os.path.abspath(__file__)}.bak"
+    if os.path.isfile(agent_bak):
+        sz = os.path.getsize(agent_bak)
+        backup_bytes += sz
+        backup_lines.append(f"• {os.path.basename(agent_bak)} ({_format_bytes(sz)})")
+    if os.path.isdir(_BACKUP_DIR):
+        for fname in sorted(os.listdir(_BACKUP_DIR)):
+            fpath = os.path.join(_BACKUP_DIR, fname)
+            if os.path.isfile(fpath) and (fname.endswith(".tar.gz") or fname.endswith(".bak")):
+                sz = os.path.getsize(fpath)
+                backup_bytes += sz
+                backup_lines.append(f"• backups/{fname} ({_format_bytes(sz)})")
+    if backup_lines:
+        items.append({
+            "id": "backup_files",
+            "category": "backups",
+            "title": f"Backup Files ({len(backup_lines)})",
+            "detail": "\n".join(backup_lines),
+            "sizeBytes": backup_bytes,
+            "sizeFormatted": _format_bytes(backup_bytes),
+            "inUse": False,
+            "canClean": True,
+            "selectedByDefault": False,
+        })
+
+    total_cleanable = sum(it["sizeBytes"] for it in items if it.get("canClean"))
+    return {
+        "items": items,
+        "totalReclaimableBytes": total_cleanable,
+        "totalReclaimableFormatted": _format_bytes(total_cleanable),
+    }
+
+
+def execute_disk_cleanup(item_ids):
+    results = []
+    for item_id in item_ids:
+        if item_id == "dangling_images":
+            rc, out, err = run_cmd(["docker", "image", "prune", "-f"], timeout=60)
+            results.append(f"Dangling images: {out or err or ('OK' if rc == 0 else 'Failed')}")
+        elif item_id == "unused_images":
+            rc, out, err = run_cmd(["docker", "image", "prune", "-a", "-f"], timeout=120)
+            results.append(f"Unused images: {out or err or ('OK' if rc == 0 else 'Failed')}")
+        elif item_id == "stopped_containers":
+            rc, out, err = run_cmd(["docker", "container", "prune", "-f"], timeout=60)
+            results.append(f"Stopped containers: {out or err or ('OK' if rc == 0 else 'Failed')}")
+        elif item_id == "unused_volumes":
+            rc, out, err = run_cmd(["docker", "volume", "prune", "-f"], timeout=60)
+            results.append(f"Unused volumes: {out or err or ('OK' if rc == 0 else 'Failed')}")
+        elif item_id == "build_cache":
+            rc, out, err = run_cmd(["docker", "builder", "prune", "-f"], timeout=60)
+            results.append(f"Build cache: {out or err or ('OK' if rc == 0 else 'Failed')}")
+        elif item_id == "journal_logs":
+            rc, out, err = run_cmd(["journalctl", "--vacuum-time=7d"], timeout=30)
+            results.append(f"Journal logs: {out or err or ('OK' if rc == 0 else 'Failed')}")
+        elif item_id == "backup_files":
+            removed = 0
+            freed = 0
+            agent_bak = f"{os.path.abspath(__file__)}.bak"
+            if os.path.isfile(agent_bak):
+                freed += os.path.getsize(agent_bak)
+                os.remove(agent_bak)
+                removed += 1
+            if os.path.isdir(_BACKUP_DIR):
+                for fname in os.listdir(_BACKUP_DIR):
+                    fpath = os.path.join(_BACKUP_DIR, fname)
+                    if os.path.isfile(fpath) and (fname.endswith(".tar.gz") or fname.endswith(".bak")):
+                        freed += os.path.getsize(fpath)
+                        os.remove(fpath)
+                        removed += 1
+            results.append(f"Backup files: removed {removed} file(s), freed {_format_bytes(freed)}")
+    return results
 
 
 def get_docker_resources():
@@ -1009,6 +1279,13 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
+        if path == "/api/disk-cleanup/preview":
+            try:
+                return self._send_json(200, get_disk_cleanup_preview())
+            except Exception as e:
+                logger.exception("Failed to build disk cleanup preview")
+                return self._send_json(500, {"error": str(e)})
+
         m_backup_info = re.match(r"^/api/services/([^/]+)/backup-info$", path)
         if m_backup_info:
             service_id = m_backup_info.group(1)
@@ -1111,6 +1388,45 @@ class AgentHandler(BaseHTTPRequestHandler):
                     "dockerDiskSummary": snap["server"].get("dockerDiskSummary"),
                 })
             except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/docker/check-updates":
+            try:
+                self._audit("docker_check_updates", "manual")
+                with _update_check_lock:
+                    _update_cache.clear()
+                snap = refresh_snapshot_cache()
+                updates = [
+                    s["name"] for s in snap.get("services", [])
+                    if s.get("availableUpdateVersion") and s.get("availableUpdateVersion") != s.get("currentVersion")
+                ]
+                msg = (
+                    f"{len(updates)} update(s) found: {', '.join(updates)}"
+                    if updates
+                    else "All container images are up to date"
+                )
+                return self._send_json(200, {"message": msg, "updatesAvailable": len(updates)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/disk-cleanup/execute":
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw_body = self.rfile.read(min(length, 65536)).decode("utf-8", errors="replace") if length > 0 else "{}"
+                payload = json.loads(raw_body or "{}")
+                item_ids = payload.get("itemIds") or []
+                if not isinstance(item_ids, list) or not item_ids:
+                    return self._send_json(400, {"error": "No cleanup items selected"})
+                self._audit("disk_cleanup", ",".join(str(x) for x in item_ids))
+                results = execute_disk_cleanup([str(x) for x in item_ids])
+                snap = refresh_snapshot_cache()
+                return self._send_json(200, {
+                    "message": "\n".join(results) if results else "Cleanup complete",
+                    "results": results,
+                    "dockerDiskSummary": snap["server"].get("dockerDiskSummary"),
+                })
+            except Exception as e:
+                logger.exception("Disk cleanup failed")
                 return self._send_json(500, {"error": str(e)})
 
         if path == "/api/docker/images/delete":

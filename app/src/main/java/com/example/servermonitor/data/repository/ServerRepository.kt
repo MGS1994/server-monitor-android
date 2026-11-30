@@ -46,6 +46,12 @@ interface ServerRepository {
         Result.failure(UnsupportedOperationException("Not supported"))
     suspend fun fetchServiceLogs(serviceId: String, tail: Int = 150): Result<List<String>>
     suspend fun pruneDockerImages(): Result<String>
+    suspend fun fetchDiskCleanupPreview(): Result<com.example.servermonitor.data.model.DiskCleanupPreview> =
+        Result.failure(UnsupportedOperationException("Disk cleanup preview not supported"))
+    suspend fun executeDiskCleanup(itemIds: List<String>): Result<String> =
+        Result.failure(UnsupportedOperationException("Disk cleanup not supported"))
+    suspend fun checkDockerUpdates(): Result<String> =
+        Result.failure(UnsupportedOperationException("Image update check not supported"))
     suspend fun fetchHostProcesses(): Result<List<HostProcess>>
     suspend fun fetchHostTools(): Result<HostToolsInfo>
     suspend fun inspectService(serviceId: String): Result<ContainerInspectInfo>

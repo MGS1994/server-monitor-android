@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +57,7 @@ fun ServiceLogsDialog(
     var errorsOnly by remember { mutableStateOf(false) }
     var liveTail by remember { mutableStateOf(true) }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val listState = rememberLazyListState()
 
     val filteredLogs = remember(logs, query, errorsOnly) {
@@ -149,6 +151,21 @@ fun ServiceLogsDialog(
                         onClick = { clipboard.setText(AnnotatedString(filteredLogs.joinToString("\n"))) }
                     ) {
                         Text("Copy")
+                    }
+                    TextButton(
+                        enabled = filteredLogs.isNotEmpty(),
+                        onClick = {
+                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_SUBJECT, "$serviceName logs")
+                                putExtra(android.content.Intent.EXTRA_TEXT, filteredLogs.takeLast(200).joinToString("\n"))
+                            }
+                            context.startActivity(
+                                android.content.Intent.createChooser(sendIntent, "Share $serviceName logs")
+                            )
+                        }
+                    ) {
+                        Text("Share")
                     }
                 }
 

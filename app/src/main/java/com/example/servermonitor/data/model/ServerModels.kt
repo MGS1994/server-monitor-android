@@ -83,12 +83,35 @@ data class ServiceInfo(
     val netSummary: String = "",
     val oomKilled: Boolean = false,
     val exitCode: Int = 0,
+    val composeProject: String? = null,
+    val networkParent: String? = null,
+    val dependsOn: List<String> = emptyList(),
     val uptime: String,
     val recentLogs: List<String> = emptyList()
 ) {
     val hasUpdate: Boolean
         get() = !availableUpdateVersion.isNullOrBlank() && availableUpdateVersion != currentVersion
 }
+
+@Immutable
+data class DiskCleanupItem(
+    val id: String,
+    val category: String,
+    val title: String,
+    val detail: String,
+    val sizeBytes: Long,
+    val sizeFormatted: String,
+    val inUse: Boolean,
+    val canClean: Boolean,
+    val selectedByDefault: Boolean
+)
+
+@Immutable
+data class DiskCleanupPreview(
+    val items: List<DiskCleanupItem> = emptyList(),
+    val totalReclaimableBytes: Long = 0L,
+    val totalReclaimableFormatted: String = "0 B"
+)
 
 data class ServerSnapshot(
     val server: ServerStatus,

@@ -137,23 +137,33 @@ fun ServerConfigSheet(
                 )
 
                 OutlinedTextField(
-                    value = fallbackUrl,
-                    onValueChange = { fallbackUrl = it },
-                    label = { Text("Fallback URL (e.g. Tailscale, optional)") },
-                    placeholder = { Text("http://100.x.x.x:8085") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
                     value = authToken,
                     onValueChange = { authToken = it },
                     label = { Text("Bearer Token (optional)") },
                     placeholder = { Text("my-secret-token") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val trimmedFallback = fallbackUrl.trim()
+                val fallbackInvalid = trimmedFallback.isNotEmpty() &&
+                    !trimmedFallback.startsWith("http://", ignoreCase = true) &&
+                    !trimmedFallback.startsWith("https://", ignoreCase = true) &&
+                    !trimmedFallback.contains(".")
+
+                OutlinedTextField(
+                    value = fallbackUrl,
+                    onValueChange = { fallbackUrl = it },
+                    label = { Text("Fallback URL (e.g. Tailscale, optional)") },
+                    placeholder = { Text("http://100.x.x.x:8085") },
+                    isError = fallbackInvalid,
+                    supportingText = if (fallbackInvalid) {
+                        { Text("Enter a valid URL like http://100.x.x.x:8085 (not a token)") }
+                    } else null,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )

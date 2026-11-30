@@ -62,7 +62,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import com.example.servermonitor.ui.components.DiskCleanupDialog
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -358,6 +360,7 @@ fun ServerDashboardScreen(
                 uiState.serverConfig.normalizedBaseUrl
             }
             val listState = rememberLazyListState()
+    val collapsedStacks = remember { mutableStateMapOf<String, Boolean>() }
 
             LaunchedEffect(listState.isScrollInProgress) {
                 viewModel.setScrolling(listState.isScrollInProgress)
@@ -480,6 +483,83 @@ fun ServerDashboardScreen(
                             }
                         }
 
+                        item(key = "maintenance_alerts_bar") {
+                            var showMuteMenu by remember { mutableStateOf(false) }
+                            val isMuted = uiState.alertsMutedUntilMs > System.currentTimeMillis()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box {
+                                    FilterChip(
+                                        selected = isMuted,
+                                        onClick = { showMuteMenu = true },
+                                        label = {
+                                            Text(
+                                                if (isMuted) {
+                                                    val minsLeft = ((uiState.alertsMutedUntilMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+                                                    if (minsLeft >= 60) "Muted (${minsLeft / 60}h)" else "Muted (${minsLeft}m)"
+                                                } else {
+                                                    "Mute Alerts"
+                                                }
+                                            )
+                                        }
+                                    )
+                                    DropdownMenu(
+                                        expanded = showMuteMenu,
+                                        onDismissRequest = { showMuteMenu = false }
+                                    ) {
+                                        if (isMuted) {
+                                            DropdownMenuItem(
+                                                text = { Text("Unmute Alerts") },
+                                                onClick = {
+                                                    showMuteMenu = false
+                                                    viewModel.muteAlertsForHours(0)
+                                                }
+                                            )
+                                        }
+                                        listOf(1, 4, 24).forEach { hrs ->
+                                            DropdownMenuItem(
+                                                text = { Text("Mute for ${hrs}h") },
+                                                onClick = {
+                                                    showMuteMenu = false
+                                                    viewModel.muteAlertsForHours(hrs)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                FilterChip(
+                                    selected = uiState.backgroundAlertsEnabled,
+                                    onClick = {
+                                        val nextEnabled = !uiState.backgroundAlertsEnabled
+                                        viewModel.setBackgroundAlerts(nextEnabled, uiState.backgroundIntervalMinutes)
+                                    },
+                                    label = {
+                                        Text(
+                                            if (uiState.backgroundAlertsEnabled) "BG Checks: ${uiState.backgroundIntervalMinutes}m"
+                                            else "BG Checks: Off"
+                                        )
+                                    }
+                                )
+
+                                if (uiState.backgroundAlertsEnabled) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            val nextInt = if (uiState.backgroundIntervalMinutes == 15L) 30L else 15L
+                                            viewModel.setBackgroundAlerts(true, nextInt)
+                                        },
+                                        label = { Text(if (uiState.backgroundIntervalMinutes == 15L) "Switch to 30m" else "Switch to 15m") }
+                                    )
+                                }
+                            }
+                        }
+
                         uiState.server?.let { server ->
                             item(key = "server_overview") {
                                 val runningCount = uiState.services.count { it.status == ServiceStatus.RUNNING }
@@ -510,7 +590,7 @@ fun ServerDashboardScreen(
                                     connectionModeLabel = modeTag,
                                     onOpenServicesTab = { selectedNavTab = 1 },
                                     onOpenTopConsumer = { topService?.let { viewModel.selectService(it.id) } },
-                                    onPruneDockerImages = viewModel::pruneDockerImages,
+                                    onPruneDockerImages = viewModel::openDiskCleanupPreview,
                                     onOpenHostTools = { selectedNavTab = 3 },
                                     onOpenDockerResources = { selectedNavTab = 2 }
                                 )
@@ -531,15 +611,25 @@ fun ServerDashboardScreen(
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.SemiBold
                                     )
-                                    if (uiState.updatableCount > 0 && !readOnly) {
-                                        FilledTonalButton(
-                                            onClick = { showUpdateAllConfirm = true },
-                                            enabled = !uiState.isUpdatingAll
-                                        ) {
-                                            Text(
-                                                if (uiState.isUpdatingAll) "Updating..."
-                                                else "Update All (${uiState.updatableCount})"
-                                            )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (!readOnly && uiState.serverConfig.connectionMode == ConnectionMode.AGENT) {
+                                            OutlinedButton(
+                                                onClick = viewModel::checkDockerUpdates,
+                                                enabled = !uiState.isCheckingDockerUpdates
+                                            ) {
+                                                Text(if (uiState.isCheckingDockerUpdates) "Checking..." else "Check Updates")
+                                            }
+                                        }
+                                        if (uiState.updatableCount > 0 && !readOnly) {
+                                            FilledTonalButton(
+                                                onClick = { showUpdateAllConfirm = true },
+                                                enabled = !uiState.isUpdatingAll
+                                            ) {
+                                                Text(
+                                                    if (uiState.isUpdatingAll) "Updating..."
+                                                    else "Update All (${uiState.updatableCount})"
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -595,6 +685,11 @@ fun ServerDashboardScreen(
                                             label = { Text(order.label) }
                                         )
                                     }
+                                    FilterChip(
+                                        selected = uiState.groupByCompose,
+                                        onClick = viewModel::toggleComposeGrouping,
+                                        label = { Text(if (uiState.groupByCompose) "Grouped: Stack" else "Flat List") }
+                                    )
                                 }
                             }
                         }
@@ -607,6 +702,71 @@ fun ServerDashboardScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(vertical = 24.dp)
                                 )
+                            }
+                        } else if (uiState.groupByCompose) {
+                            val grouped = filtered.groupBy { it.composeProject?.takeIf { p -> p.isNotBlank() } ?: "Standalone" }
+                            grouped.forEach { (stackName, stackServices) ->
+                                val isCollapsed = collapsedStacks[stackName] == true
+                                item(key = "stack_header_$stackName", contentType = "stack_header") {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        tonalElevation = 2.dp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { collapsedStacks[stackName] = !isCollapsed }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Stack: $stackName",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "${stackServices.count { it.status == ServiceStatus.RUNNING }}/${stackServices.size} running ${if (isCollapsed) "▸" else "▾"}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!isCollapsed) {
+                                    items(
+                                        items = stackServices,
+                                        key = { "grp_${stackName}_${it.id}" },
+                                        contentType = { "service_card" }
+                                    ) { service ->
+                                        val webUiUrl = remember(service.id, service.status, service.port, normalizedUrl) {
+                                            service.resolveWebUiUrl(normalizedUrl)
+                                        }
+                                        val pinnedIds = uiState.serverConfig.pinnedServiceIds
+                                        val pinIdx = pinnedIds.indexOf(service.id)
+                                        ServiceCard(
+                                            service = service,
+                                            webUiUrl = webUiUrl,
+                                            isBusy = service.id in uiState.busyServiceIds,
+                                            readOnly = readOnly,
+                                            isPinned = pinIdx >= 0,
+                                            canMoveUp = pinIdx > 0,
+                                            canMoveDown = pinIdx >= 0 && pinIdx < pinnedIds.lastIndex,
+                                            onTogglePin = { viewModel.togglePinService(service.id) },
+                                            onMoveUp = { viewModel.movePinnedService(service.id, -1) },
+                                            onMoveDown = { viewModel.movePinnedService(service.id, 1) },
+                                            onClick = { viewModel.selectService(service.id) },
+                                            onStartClick = { viewModel.startService(service.id) },
+                                            onPauseClick = { viewModel.pauseService(service.id) },
+                                            onStopClick = { viewModel.stopService(service.id) },
+                                            onRestartClick = { viewModel.requestRestartService(service.id) },
+                                            onUpdateClick = { viewModel.requestUpdateService(service.id) },
+                                            onOpenWebUiClick = openUrl
+                                        )
+                                    }
+                                }
                             }
                         } else {
                             items(
@@ -626,7 +786,7 @@ fun ServerDashboardScreen(
                                 val onStart = remember(service.id) { { viewModel.startService(service.id) } }
                                 val onPause = remember(service.id) { { viewModel.pauseService(service.id) } }
                                 val onStop = remember(service.id) { { viewModel.stopService(service.id) } }
-                                val onRestart = remember(service.id) { { viewModel.restartService(service.id) } }
+                                val onRestart = remember(service.id) { { viewModel.requestRestartService(service.id) } }
                                 val onUpdate = remember(service.id) { { viewModel.requestUpdateService(service.id) } }
 
                                 ServiceCard(
@@ -653,6 +813,16 @@ fun ServerDashboardScreen(
                     }
 
                     if (selectedNavTab == 2) {
+                        if (!readOnly) {
+                            item(key = "docker_cleanup_cta") {
+                                FilledTonalButton(
+                                    onClick = viewModel::openDiskCleanupPreview,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("One-Tap Disk Cleanup (Preview & Backups)")
+                                }
+                            }
+                        }
                         item(key = "docker_tab") {
                             DockerResourcesContent(
                                 resources = uiState.dockerResources,
@@ -703,7 +873,7 @@ fun ServerDashboardScreen(
             onStart = { viewModel.startService(selected.id) },
             onPause = { viewModel.pauseService(selected.id) },
             onStop = { viewModel.stopService(selected.id) },
-            onRestart = { viewModel.restartService(selected.id) },
+            onRestart = { viewModel.requestRestartService(selected.id) },
             onUpdate = { viewModel.requestUpdateService(selected.id) },
             onRestoreBackup = { viewModel.restoreServiceBackup(selected.id) },
             onRemove = { viewModel.removeService(selected.id) },
@@ -755,6 +925,40 @@ fun ServerDashboardScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showUpdateAllConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (uiState.showDiskCleanupDialog) {
+        DiskCleanupDialog(
+            preview = uiState.diskCleanupPreview,
+            isLoading = uiState.isLoadingDiskCleanup,
+            isExecuting = uiState.isExecutingDiskCleanup,
+            onDismiss = viewModel::dismissDiskCleanup,
+            onExecute = viewModel::executeDiskCleanup
+        )
+    }
+
+    uiState.pendingCascadeRestartServiceId?.let { parentId ->
+        val parentName = uiState.services.find { it.id == parentId }?.name ?: parentId
+        val depsText = uiState.pendingCascadeDependents.joinToString(", ")
+        AlertDialog(
+            onDismissRequest = viewModel::dismissCascadeRestart,
+            title = { Text("Restart $parentName?") },
+            text = {
+                Text(
+                    "Other containers depend on or share networking with $parentName:\n\n• $depsText\n\nRestarting $parentName may temporarily disrupt these services."
+                )
+            },
+            confirmButton = {
+                Button(onClick = viewModel::confirmCascadeRestart) {
+                    Text("Restart Anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissCascadeRestart) {
                     Text("Cancel")
                 }
             }

@@ -299,6 +299,53 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun fetchDiskCleanupPreview(): Result<com.example.servermonitor.data.model.DiskCleanupPreview> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val json = requestJson("GET", "$baseUrl/api/disk-cleanup/preview", readTimeoutSec = 30)
+                val arr = json.optJSONArray("items") ?: JSONArray()
+                val items = buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        add(
+                            com.example.servermonitor.data.model.DiskCleanupItem(
+                                id = obj.optString("id", ""),
+                                category = obj.optString("category", ""),
+                                title = obj.optString("title", ""),
+                                detail = obj.optString("detail", ""),
+                                sizeBytes = obj.optLong("sizeBytes", 0L),
+                                sizeFormatted = obj.optString("sizeFormatted", "0 B"),
+                                inUse = obj.optBoolean("inUse", false),
+                                canClean = obj.optBoolean("canClean", true),
+                                selectedByDefault = obj.optBoolean("selectedByDefault", false)
+                            )
+                        )
+                    }
+                }
+                com.example.servermonitor.data.model.DiskCleanupPreview(
+                    items = items,
+                    totalReclaimableBytes = json.optLong("totalReclaimableBytes", 0L),
+                    totalReclaimableFormatted = json.optString("totalReclaimableFormatted", "0 B")
+                )
+            }
+        }
+
+    override suspend fun executeDiskCleanup(itemIds: List<String>): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject().put("itemIds", JSONArray(itemIds)).toString()
+                val json = requestJson("POST", "$baseUrl/api/disk-cleanup/execute", readTimeoutSec = 120, jsonBody = body)
+                json.optString("message", "Cleanup complete")
+            }
+        }
+
+    override suspend fun checkDockerUpdates(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("POST", "$baseUrl/api/docker/check-updates", readTimeoutSec = 45)
+            json.optString("message", "Checked for updates")
+        }
+    }
+
     override suspend fun fetchHostProcesses(): Result<List<HostProcess>> = withContext(Dispatchers.IO) {
         runCatching {
             val json = requestJson("GET", "$baseUrl/api/host/processes")
@@ -554,6 +601,17 @@ class HttpServerRepository(
             netSummary = obj.optString("netSummary", ""),
             oomKilled = obj.optBoolean("oomKilled", false),
             exitCode = obj.optInt("exitCode", 0),
+            composeProject = obj.optString("composeProject", "").takeIf { it.isNotBlank() && it != "null" },
+            networkParent = obj.optString("networkParent", "").takeIf { it.isNotBlank() && it != "null" },
+            dependsOn = buildList {
+                val depArr = obj.optJSONArray("dependsOn")
+                if (depArr != null) {
+                    for (i in 0 until depArr.length()) {
+                        val v = depArr.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            },
             uptime = obj.optString("uptime", "—"),
             recentLogs = logs
         )

@@ -347,4 +347,25 @@ class ServerMonitorViewModelTest {
         advanceUntilIdle()
         assertNotNull(vm.uiState.value.server)
     }
+
+    @Test
+    fun toggleComposeGrouping_flipsFlag() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.groupByCompose)
+        vm.toggleComposeGrouping()
+        assertTrue(vm.uiState.value.groupByCompose)
+        vm.toggleComposeGrouping()
+        assertFalse(vm.uiState.value.groupByCompose)
+    }
+
+    @Test
+    fun muteAlertsForHours_updatesMutedUntilAndUnmutes() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.muteAlertsForHours(4)
+        assertTrue(vm.uiState.value.alertsMutedUntilMs > System.currentTimeMillis())
+        vm.muteAlertsForHours(0)
+        assertEquals(0L, vm.uiState.value.alertsMutedUntilMs)
+    }
 }
