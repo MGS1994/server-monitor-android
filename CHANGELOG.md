@@ -2,6 +2,17 @@
 
 All notable changes to **Server Monitor** are documented here.
 
+## [2.2.0] - 2026-11-30
+### Added
+- **Permanent Release Signing + `SHA256SUMS.txt`**: Signed with a dedicated release keystore (no longer debug-signed) with verifiable SHA-256 checksums attached to releases.
+- **Automatic In-App Update Pop-Up**: Silently checks GitHub `releases/latest` on launch (every 12h in the `github` flavor) and pops up a **What's New** dialog with **Download & Install** and **Later**.
+- **More Overview Bento Tiles**: Added **Containers** (`up / total`, connection mode, clickable `N updates` pill) and **Top Consumer** (highest CPU/RAM container) tiles.
+- **Google Play Store Prep (`play` flavor + `PRIVACY_POLICY.md`)**: Dedicated `play` flavor stripping `REQUEST_INSTALL_PACKAGES` and GitHub self-update, plus a full Privacy Policy.
+- **Widget Polish & Lock Screen (`keyguard`) Support**: Added `home_screen|keyguard` widget category and threshold color-coding on widget CPU/RAM/Disk metrics.
+
+### Fixed
+- **Saved Server Profile Editing**: Editing an existing profile's name, URL, fallback URL, or token now updates that profile in-place instead of creating duplicates or ignoring changes.
+
 ## [2.1.0] - 2026-11-29
 ### Added
 - **Responsive Bento Home Screen Widget (`4×1`, `4×2` Default, `4×3`)**: Homelab Dark widget with live CPU + temp, RAM, Disk mini progress bars, Network RX/TX, running/updates pills, pinned services strip (`4×3`), and 1-tap Refresh (`↻`).

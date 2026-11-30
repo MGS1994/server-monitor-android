@@ -202,6 +202,12 @@ class ServerMonitorWidgetProvider : AppWidgetProvider() {
                 else -> Color.parseColor("#EF4444")
             }
 
+            fun thresholdColor(pct: Int): Int = when {
+                pct >= 85 -> Color.parseColor("#EF4444")
+                pct >= 65 -> Color.parseColor("#F59E0B")
+                else -> Color.parseColor("#F1F5F9")
+            }
+
             val views = RemoteViews(context.packageName, R.layout.widget_server_monitor).apply {
                 setTextViewText(R.id.widget_server_name, serverName)
                 setTextViewText(R.id.widget_health, health)
@@ -209,12 +215,15 @@ class ServerMonitorWidgetProvider : AppWidgetProvider() {
                 setTextViewText(R.id.widget_uptime, uptime)
 
                 setTextViewText(R.id.widget_cpu_val, cpuLabel)
+                setTextColor(R.id.widget_cpu_val, thresholdColor(cpuPct))
                 setProgressBar(R.id.widget_cpu_bar, 100, cpuPct, false)
 
                 setTextViewText(R.id.widget_ram_val, ramLabel)
+                setTextColor(R.id.widget_ram_val, thresholdColor(ramPct))
                 setProgressBar(R.id.widget_ram_bar, 100, ramPct, false)
 
                 setTextViewText(R.id.widget_disk_val, diskLabel)
+                setTextColor(R.id.widget_disk_val, thresholdColor(diskPct))
                 setProgressBar(R.id.widget_disk_bar, 100, diskPct, false)
 
                 setTextViewText(R.id.widget_compact_metrics, "CPU $cpuLabel • RAM $ramLabel • Disk $diskLabel")

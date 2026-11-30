@@ -11,6 +11,15 @@ A Material 3 Jetpack Compose Android app and zero-dependency Python Docker agent
 
 Grab the latest pre-built Android APK (`server-monitor-v*.apk`) and `server_agent.py` from **[GitHub Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)**.
 
+## Privacy & Security
+
+Read the full **[Privacy Policy](PRIVACY_POLICY.md)**. Before installing, here is exactly what **Server Monitor** does with your data:
+
+- **Zero Telemetry or Tracking:** The app contains **no** analytics, ads, crash trackers, or developer-hosted servers.
+- **100% Local Encrypted Storage:** Server URLs, bearer tokens, SSH passwords/private keys, profiles, and metrics history stay strictly on your phone (encrypted via Android `EncryptedSharedPreferences` AES-256-GCM and a local Room SQLite database).
+- **Direct Connections Only:** The app communicates **only** with the server IP/URL or SSH host you configure (plus optional read-only checks to `api.github.com` in the GitHub APK build for new releases).
+- **Verifiable Releases:** Official GitHub APKs are signed with a dedicated release keystore and ship with `SHA256SUMS.txt`.
+
 ## Requirements
 
 - **Android:** Android 8.0+ (API 26+)
@@ -55,7 +64,8 @@ Grab the latest pre-built Android APK (`server-monitor-v*.apk`) and `server_agen
 - **Per-Service Network I/O & Multi-Drive Disk Bar**: Live RX/TX Mbps speeds (`NetIO`) per container, and combined local physical storage on the main **Disk** row (excluding cloud/FUSE mounts from local %) that expands inline to show every drive.
 - **System & CPU Info + Redesigned Host Tools**: Displays CPU model, core/thread count, architecture, and temperature, alongside Material 3 cards for **Memory & Swap**, **Mounted Drives**, **Tailscale** status/peers, and **Top Processes**.
 - **Docker Resources Manager & Prune**: Inspect and delete individual unused **Images**, **Volumes**, and **Networks**, or prune all unused images (`docker image prune -a -f`).
-- **1-Tap Agent Self-Update & In-App APK Updates**: Detects outdated `server_agent.py` versions and lets you update the server agent in 1 tap (`POST /api/agent/self-update`) or check GitHub Releases for new APKs in-place.
+- **In-App Self-Update Pop-Up & Adaptive App Icon**: Automatically checks GitHub Releases on launch (in the `github` build) and shows a **What's New** pop-up with 1-tap **Download & Install** — plus a Google Play-compliant `play` flavor (`PRIVACY_POLICY.md`).
+- **1-Tap Agent Self-Update**: Detects outdated `server_agent.py` versions and lets you update the server agent in 1 tap (`POST /api/agent/self-update`).
 - **Security & Guardrails**: `systemd` service with `chmod 600` env file, `READ_ONLY=true` / `DISABLE_EXEC=true` flags, client-IP audit logging, `EncryptedSharedPreferences` (`AES256_GCM`), and optional HTTPS/TLS (`TLS_CERT` / `TLS_KEY`).
 - **Android Home Screen Widget**: View server status, CPU/RAM, and running container count from your home screen.
 
@@ -97,9 +107,10 @@ sudo systemctl daemon-reload 2>/dev/null || true
 ## 2. Android App Installation
 
 ### Option A: Install Pre-built APK (or use In-App Updater / Obtainium)
-1. Download `server-monitor-v2.0.0.apk` from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
+1. Download `server-monitor-v2.2.0.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
 2. Open it in your phone's **Files** app and allow **Install unknown apps** if prompted.
-   - *Note on Google Play Protect:* Because this APK is distributed directly via GitHub Releases rather than the Play Store, Android may show *"Unrecognized app"*. Tap **More details → Install anyway** (or build directly from source below).
+   - *Upgrading from `v2.1.0` or earlier:* Starting with `v2.2.0`, APKs are signed with a permanent release keystore instead of a debug key, so please **uninstall the older debug build once** before installing `v2.2.0` (all future updates from `v2.2.0+` will install in-place).
+   - *Note on Google Play Protect:* Because GitHub APKs are sideloaded outside the Play Store, Android may still show *"Unrecognized developer"*. Tap **More details → Install anyway** (or build directly from source below).
 
 ### Option B: Build from Source
 Requirements: JDK 17 and Android SDK (API 35).

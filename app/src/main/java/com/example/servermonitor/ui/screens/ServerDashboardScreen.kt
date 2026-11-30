@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -63,7 +64,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,6 +110,20 @@ fun ServerDashboardScreen(
     var showUpdateAllConfirm by remember { mutableStateOf(false) }
     var selectedNavTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
     var showServerMenu by remember { mutableStateOf(false) }
+    var pendingAppUpdate by remember { mutableStateOf<com.example.servermonitor.data.updater.AppReleaseInfo?>(null) }
+    var isDownloadingAppUpdate by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        if (com.example.servermonitor.BuildConfig.ENABLE_SELF_UPDATE && AppUpdater.shouldAutoCheck(context)) {
+            AppUpdater.markChecked(context)
+            AppUpdater.checkForUpdate(context).onSuccess { info ->
+                if (info.isNewer && !AppUpdater.isDismissed(context, info.latestVersion)) {
+                    pendingAppUpdate = info
+                }
+            }
+        }
+    }
 
     val openUrl: (String) -> Unit = { url ->
         runCatching {
@@ -206,6 +223,7 @@ fun ServerDashboardScreen(
                                                     connectionMode = ConnectionMode.AGENT,
                                                     activeProfileId = profile.id,
                                                     baseUrl = profile.baseUrl,
+                                                    fallbackUrl = profile.fallbackUrl,
                                                     authToken = profile.authToken
                                                 )
                                             )
@@ -465,6 +483,15 @@ fun ServerDashboardScreen(
                         uiState.server?.let { server ->
                             item(key = "server_overview") {
                                 val runningCount = uiState.services.count { it.status == ServiceStatus.RUNNING }
+                                val topService = uiState.services
+                                    .filter { it.status == ServiceStatus.RUNNING }
+                                    .maxByOrNull { it.cpuPercent + (it.memoryMb / 256f) }
+                                val modeTag = when {
+                                    uiState.serverConfig.useDemoMode -> "Demo Mode"
+                                    uiState.serverConfig.connectionMode == ConnectionMode.SSH -> "SSH Mode"
+                                    uiState.serverConfig.normalizedFallbackUrl.isNotBlank() -> "Agent + Failover"
+                                    else -> "Server Agent"
+                                }
                                 ServerOverviewCard(
                                     server = server,
                                     runningCount = runningCount,
@@ -475,6 +502,14 @@ fun ServerDashboardScreen(
                                     onSelectRange = viewModel::selectHistoryRange,
                                     isPruning = uiState.isPruning,
                                     readOnly = readOnly,
+                                    updatableCount = uiState.updatableCount,
+                                    topConsumerTitle = topService?.name,
+                                    topConsumerSubtitle = topService?.let {
+                                        String.format(Locale.US, "CPU %.1f%% • %d MB", it.cpuPercent, it.memoryMb)
+                                    },
+                                    connectionModeLabel = modeTag,
+                                    onOpenServicesTab = { selectedNavTab = 1 },
+                                    onOpenTopConsumer = { topService?.let { viewModel.selectService(it.id) } },
                                     onPruneDockerImages = viewModel::pruneDockerImages,
                                     onOpenHostTools = { selectedNavTab = 3 },
                                     onOpenDockerResources = { selectedNavTab = 2 }
@@ -775,6 +810,55 @@ fun ServerDashboardScreen(
                     TextButton(onClick = { viewModel.confirmUpdateWithBackup(createBackup = false) }) {
                         Text("Update Only")
                     }
+                }
+            }
+        )
+    }
+
+    pendingAppUpdate?.let { rel ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDownloadingAppUpdate) {
+                    AppUpdater.dismissVersion(context, rel.latestVersion)
+                    pendingAppUpdate = null
+                }
+            },
+            title = { Text("Update Available: v${rel.latestVersion}") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = rel.releaseNotes.ifBlank { "A new version of Server Monitor is ready to install." },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDownloadingAppUpdate,
+                    onClick = {
+                        isDownloadingAppUpdate = true
+                        coroutineScope.launch {
+                            AppUpdater.downloadAndInstall(context, rel.downloadUrl)
+                                .onSuccess { pendingAppUpdate = null }
+                            isDownloadingAppUpdate = false
+                        }
+                    }
+                ) {
+                    Text(if (isDownloadingAppUpdate) "Downloading..." else "Download & Install")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDownloadingAppUpdate,
+                    onClick = {
+                        AppUpdater.dismissVersion(context, rel.latestVersion)
+                        pendingAppUpdate = null
+                    }
+                ) {
+                    Text("Later")
                 }
             }
         )

@@ -24,6 +24,32 @@ data class AppReleaseInfo(
 object AppUpdater {
     private const val LATEST_RELEASE_API =
         "https://api.github.com/repos/MGS1994/server-monitor-android/releases/latest"
+    private const val PREFS_NAME = "server_monitor_updater"
+    private const val KEY_LAST_CHECK_MS = "last_check_ms"
+    private const val KEY_DISMISSED_VER = "dismissed_ver"
+    private const val AUTO_CHECK_INTERVAL_MS = 12L * 3600L * 1000L
+
+    fun shouldAutoCheck(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val last = prefs.getLong(KEY_LAST_CHECK_MS, 0L)
+        return System.currentTimeMillis() - last >= AUTO_CHECK_INTERVAL_MS
+    }
+
+    fun markChecked(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putLong(KEY_LAST_CHECK_MS, System.currentTimeMillis()).apply()
+    }
+
+    fun isDismissed(context: Context, version: String): Boolean {
+        val dismissed = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DISMISSED_VER, null)
+        return dismissed == version
+    }
+
+    fun dismissVersion(context: Context, version: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_DISMISSED_VER, version).apply()
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)

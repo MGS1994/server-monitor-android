@@ -240,6 +240,7 @@ fun ServerConfigSheet(
                                 useDemoMode = false
                                 activeProfileId = profile.id
                                 baseUrl = profile.baseUrl
+                                fallbackUrl = profile.fallbackUrl
                                 authToken = profile.authToken
                                 profileName = profile.name
                             },
@@ -277,17 +278,28 @@ fun ServerConfigSheet(
                     TextButton(
                         onClick = {
                             val name = profileName.trim().ifEmpty { "Server ${profiles.size + 1}" }
-                            val newProfile = ServerProfile(
-                                name = name,
-                                baseUrl = normalizedUrl,
-                                authToken = authToken.trim()
-                            )
-                            profiles = profiles + newProfile
-                            activeProfileId = newProfile.id
-                            profileName = ""
+                            val existingIdx = activeProfileId?.let { id -> profiles.indexOfFirst { it.id == id } } ?: -1
+                            if (existingIdx >= 0) {
+                                val updated = profiles[existingIdx].copy(
+                                    name = name,
+                                    baseUrl = normalizedUrl,
+                                    fallbackUrl = fallbackUrl.trim().trimEnd('/'),
+                                    authToken = authToken.trim()
+                                )
+                                profiles = profiles.toMutableList().apply { set(existingIdx, updated) }
+                            } else {
+                                val newProfile = ServerProfile(
+                                    name = name,
+                                    baseUrl = normalizedUrl,
+                                    fallbackUrl = fallbackUrl.trim().trimEnd('/'),
+                                    authToken = authToken.trim()
+                                )
+                                profiles = profiles + newProfile
+                                activeProfileId = newProfile.id
+                            }
                         }
                     ) {
-                        Text("Save Profile")
+                        Text(if (activeProfileId != null) "Update Profile" else "Save Profile")
                     }
                 }
             }
@@ -354,13 +366,30 @@ fun ServerConfigSheet(
                 }
                 Button(
                     onClick = {
+                        val finalProfiles = if (!useDemoMode && activeProfileId != null) {
+                            val idx = profiles.indexOfFirst { it.id == activeProfileId }
+                            if (idx >= 0) {
+                                val editedName = profileName.trim().ifEmpty { profiles[idx].name }
+                                val updated = profiles[idx].copy(
+                                    name = editedName,
+                                    baseUrl = normalizedUrl,
+                                    fallbackUrl = fallbackUrl.trim().trimEnd('/'),
+                                    authToken = authToken.trim()
+                                )
+                                profiles.toMutableList().apply { set(idx, updated) }
+                            } else {
+                                profiles
+                            }
+                        } else {
+                            profiles
+                        }
                         onSave(
                             ServerConfig(
                                 baseUrl = if (useDemoMode) trimmedUrl else normalizedUrl,
                                 fallbackUrl = fallbackUrl.trim().trimEnd('/'),
                                 authToken = authToken.trim(),
                                 useDemoMode = useDemoMode,
-                                profiles = profiles,
+                                profiles = finalProfiles,
                                 activeProfileId = activeProfileId,
                                 alertsEnabled = alertsEnabled,
                                 refreshIntervalSec = refreshIntervalSec,
@@ -383,9 +412,10 @@ fun ServerConfigSheet(
                 }
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            if (com.example.servermonitor.BuildConfig.ENABLE_SELF_UPDATE) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-            Row(
+                Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -473,6 +503,7 @@ fun ServerConfigSheet(
                         }
                     }
                 }
+            }
             }
         }
     }

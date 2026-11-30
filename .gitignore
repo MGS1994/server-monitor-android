@@ -10,3 +10,7 @@ captures/
 .cxx/
 *.log
 __pycache__/
+/keystore.properties
+*.keystore
+*.jks
+SHA256SUMS.txt
