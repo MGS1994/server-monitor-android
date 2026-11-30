@@ -94,7 +94,11 @@ data class ServerMonitorUiState(
     val isCheckingDockerUpdates: Boolean = false,
     val alertsMutedUntilMs: Long = 0L,
     val backgroundAlertsEnabled: Boolean = true,
-    val backgroundIntervalMinutes: Long = 15L
+    val sshBackgroundAlertsEnabled: Boolean = false,
+    val backgroundIntervalMinutes: Long = 15L,
+    val incidents: List<com.example.servermonitor.data.local.IncidentEntity> = emptyList(),
+    val pendingDangerousAction: DangerousActionPreview? = null,
+    val pendingSshHostKeyChange: com.example.servermonitor.data.repository.SshHostKeyMismatchException? = null
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -154,9 +158,26 @@ data class ServerMonitorUiState(
         }
 }
 
+sealed class DangerousActionPreview {
+    data class RemoveContainer(val serviceId: String, val serviceName: String, val dependents: List<String>) : DangerousActionPreview()
+    data class DeleteDockerImage(val imageId: String, val label: String) : DangerousActionPreview()
+    data class DeleteDockerVolume(val volumeName: String) : DangerousActionPreview()
+    data class DeleteDockerNetwork(val networkId: String, val label: String) : DangerousActionPreview()
+    data class RestoreServiceBackup(
+        val serviceId: String,
+        val serviceName: String,
+        val configPath: String,
+        val timestamp: String?,
+        val sizeMb: Float,
+        val verified: Boolean,
+        val fileCount: Int
+    ) : DangerousActionPreview()
+}
+
 class ServerMonitorViewModel(
     private val configStore: ServerConfigStore? = null,
     private val metricsHistoryDao: MetricsHistoryDao? = null,
+    private val incidentDao: com.example.servermonitor.data.local.IncidentDao? = null,
     private val alertNotifier: ServerAlertNotifier? = null,
     private val onWidgetSync: ((ServerSnapshot) -> Unit)? = null,
     private val autoRefreshIntervalMs: Long = 2_000L,
@@ -165,7 +186,7 @@ class ServerMonitorViewModel(
         if (cfg.useDemoMode) {
             FakeServerRepository()
         } else if (cfg.connectionMode == com.example.servermonitor.data.repository.ConnectionMode.SSH && cfg.sshHost.isNotBlank()) {
-            com.example.servermonitor.data.repository.SshServerRepository(cfg)
+            com.example.servermonitor.data.repository.SshServerRepository(cfg, appContext)
         } else if (cfg.normalizedBaseUrl.isBlank()) {
             FakeServerRepository()
         } else {
@@ -179,6 +200,7 @@ class ServerMonitorViewModel(
     private val lastServiceStatuses = mutableMapOf<String, ServiceStatus>()
     private val lastAlertTimestamps = mutableMapOf<String, Long>()
     private var lastWidgetSyncMs = 0L
+    private var lastLocalHistorySaveMs = 0L
     private var reconnectBackoffMs = autoRefreshIntervalMs.coerceAtLeast(2_000L)
     private var streamJob: Job? = null
     private var isScrolling = false
@@ -189,6 +211,7 @@ class ServerMonitorViewModel(
             serverConfig = currentConfig,
             alertsMutedUntilMs = appContext?.let { com.example.servermonitor.notifications.AlertPreferences.getMutedUntilEpochMs(it) } ?: 0L,
             backgroundAlertsEnabled = appContext?.let { com.example.servermonitor.notifications.AlertPreferences.isBackgroundAlertsEnabled(it) } ?: true,
+            sshBackgroundAlertsEnabled = appContext?.let { com.example.servermonitor.notifications.AlertPreferences.isSshBackgroundAlertsEnabled(it) } ?: false,
             backgroundIntervalMinutes = appContext?.let { com.example.servermonitor.notifications.AlertPreferences.getIntervalMinutes(it) } ?: 15L
         )
     )
@@ -197,6 +220,7 @@ class ServerMonitorViewModel(
     init {
         loadSnapshot(initial = true)
         startRealtimeUpdates()
+        refreshIncidents()
     }
 
     private fun effectiveRefreshIntervalMs(): Long {
@@ -301,6 +325,29 @@ class ServerMonitorViewModel(
         reconnectBackoffMs = autoRefreshIntervalMs.coerceAtLeast(2_000L)
         val banner = evaluateAlerts(snapshot)
         val now = System.currentTimeMillis()
+        if (metricsHistoryDao != null && now - lastLocalHistorySaveMs >= 60_000L) {
+            lastLocalHistorySaveMs = now
+            val sKey = activeServerKey()
+            val memPct = snapshot.server.memoryUsageFraction * 100f
+            val diskPct = snapshot.server.diskUsageFraction * 100f
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    metricsHistoryDao.insertAll(
+                        listOf(
+                            MetricsHistoryEntity(
+                                serverKey = sKey,
+                                timestampMs = now,
+                                cpuPercent = snapshot.server.cpuUsagePercent,
+                                memoryPercent = memPct,
+                                diskPercent = diskPct,
+                                networkInMbps = snapshot.server.networkInMbps,
+                                networkOutMbps = snapshot.server.networkOutMbps
+                            )
+                        )
+                    )
+                }
+            }
+        }
         if (onWidgetSync != null && now - lastWidgetSyncMs >= 10_000L) {
             lastWidgetSyncMs = now
             viewModelScope.launch(Dispatchers.IO) {
@@ -328,14 +375,23 @@ class ServerMonitorViewModel(
         }
     }
 
+    private fun activeServerKey(): String = when {
+        currentConfig.useDemoMode -> "demo"
+        currentConfig.connectionMode == com.example.servermonitor.data.repository.ConnectionMode.SSH ->
+            "ssh_${currentConfig.sshHost.trim()}"
+        else -> currentConfig.normalizedBaseUrl
+    }
+
     private fun applySnapshotFailure(err: Throwable, silent: Boolean) {
         reconnectBackoffMs = (reconnectBackoffMs * 2).coerceAtMost(60_000L)
+        val tofuErr = err as? com.example.servermonitor.data.repository.SshHostKeyMismatchException
         val message = err.message ?: "Failed to connect to server"
         _uiState.update {
             it.copy(
                 isLoading = false,
                 isRefreshing = false,
                 connectionError = message,
+                pendingSshHostKeyChange = tofuErr ?: it.pendingSshHostKeyChange,
                 snackbarMessage = if (silent) it.snackbarMessage else message
             )
         }
@@ -345,7 +401,7 @@ class ServerMonitorViewModel(
         _uiState.update { it.copy(selectedHistoryRange = range) }
         if (range == HistoryRange.LIVE) return
 
-        val serverKey = if (currentConfig.useDemoMode) "demo" else currentConfig.normalizedBaseUrl
+        val serverKey = activeServerKey()
         val sinceMs = System.currentTimeMillis() - range.durationMs
 
         viewModelScope.launch {
@@ -403,48 +459,55 @@ class ServerMonitorViewModel(
             snapshot.services.forEach { lastServiceStatuses[it.id] = it.status }
             return null
         }
-        val alerts = mutableListOf<String>()
-        val server = snapshot.server
+        val eval = ServerMonitorHelpers.evaluateSnapshotAlerts(
+            snapshot = snapshot,
+            previousStatuses = lastServiceStatuses,
+            includeTransitionCheck = true
+        )
+        snapshot.services.forEach { lastServiceStatuses[it.id] = it.status }
 
-        if (server.diskUsageFraction >= 0.85f) {
-            val msg = "Disk usage high (${(server.diskUsageFraction * 100).toInt()}%)"
-            alerts += msg
-            maybeNotify("disk_high", "Server Disk Alert", msg)
-        }
-        if (server.cpuUsagePercent >= 90f) {
-            val msg = "CPU usage high (${server.cpuUsagePercent.toInt()}%)"
-            alerts += msg
-            maybeNotify("cpu_high", "Server CPU Alert", msg)
-        }
-
-        snapshot.services.forEach { svc ->
-            val prev = lastServiceStatuses[svc.id]
-            if (prev == ServiceStatus.RUNNING &&
-                (svc.status == ServiceStatus.STOPPED || svc.status == ServiceStatus.ERROR)
-            ) {
-                val msg = "${svc.name} went ${svc.status.name.lowercase()}"
-                alerts += msg
-                maybeNotify("svc_${svc.id}", "Container Alert", msg)
+        val nowMs = System.currentTimeMillis()
+        val memPct = snapshot.server.memoryUsageFraction * 100f
+        val diskPct = snapshot.server.diskUsageFraction * 100f
+        eval.events.forEach { ev ->
+            val fired = maybeNotify(ev.key, ev.title, ev.message)
+            if (fired && incidentDao != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        incidentDao.insert(
+                            com.example.servermonitor.data.local.IncidentEntity(
+                                serverKey = activeServerKey(),
+                                timestampMs = nowMs,
+                                title = ev.title,
+                                summary = ev.message,
+                                serviceName = ev.serviceName,
+                                exitCode = ev.exitCode,
+                                oomKilled = ev.oomKilled,
+                                cpuPercent = snapshot.server.cpuUsagePercent,
+                                memoryPercent = memPct,
+                                diskPercent = diskPct,
+                                logSnippet = ev.logSnippet
+                            )
+                        )
+                        val updated = incidentDao.getRecent(50)
+                        _uiState.update { it.copy(incidents = updated) }
+                    }
+                }
             }
-            if (svc.healthNote?.equals("unhealthy", ignoreCase = true) == true) {
-                val msg = "${svc.name} is unhealthy"
-                alerts += msg
-                maybeNotify("unhealthy_${svc.id}", "Container Health Alert", msg)
-            }
-            lastServiceStatuses[svc.id] = svc.status
         }
-
-        return alerts.firstOrNull()
+        return eval.banner
     }
 
-    private fun maybeNotify(key: String, title: String, message: String) {
-        if (!currentConfig.alertsEnabled || alertNotifier == null) return
+    private fun maybeNotify(key: String, title: String, message: String): Boolean {
+        if (!currentConfig.alertsEnabled) return false
         val now = System.currentTimeMillis()
         val last = lastAlertTimestamps[key] ?: 0L
         if (now - last >= 5 * 60_000L) {
             lastAlertTimestamps[key] = now
-            alertNotifier.notify(key, title, message)
+            alertNotifier?.notify(key, title, message)
+            return true
         }
+        return false
     }
 
     fun openConfigSheet() {
@@ -503,13 +566,7 @@ class ServerMonitorViewModel(
     }
 
     fun requestRestartService(serviceId: String) {
-        val allServices = _uiState.value.services
-        val dependents = allServices.filter { other ->
-            other.id != serviceId && (
-                other.networkParent == serviceId ||
-                    other.dependsOn.any { it.equals(serviceId, ignoreCase = true) }
-                )
-        }.map { it.name }
+        val dependents = ServerMonitorHelpers.resolveCascadeDependents(serviceId, _uiState.value.services)
         if (dependents.isNotEmpty()) {
             _uiState.update {
                 it.copy(
@@ -1070,6 +1127,123 @@ class ServerMonitorViewModel(
         }
     }
 
+    fun setSshBackgroundAlerts(enabled: Boolean) {
+        val ctx = appContext
+        if (ctx != null) {
+            com.example.servermonitor.notifications.AlertPreferences.setSshBackgroundAlertsEnabled(ctx, enabled)
+            com.example.servermonitor.notifications.BackgroundHealthWorker.syncSchedule(ctx)
+        }
+        _uiState.update {
+            it.copy(
+                sshBackgroundAlertsEnabled = enabled,
+                snackbarMessage = if (enabled) "SSH background health checks enabled" else "SSH background health checks disabled"
+            )
+        }
+    }
+
+    fun triggerTestBackgroundAlert() {
+        val ctx = appContext
+        if (ctx != null) {
+            com.example.servermonitor.notifications.BackgroundHealthWorker.runImmediateCheckAndNotifyTest(ctx)
+            _uiState.update { it.copy(snackbarMessage = "Test notification sent & background check triggered") }
+        }
+    }
+
+    fun refreshIncidents() {
+        val dao = incidentDao ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = runCatching { dao.getRecent(50) }.getOrDefault(emptyList())
+            _uiState.update { it.copy(incidents = list) }
+        }
+    }
+
+    fun clearIncidents() {
+        val dao = incidentDao ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dao.clearAll() }
+            _uiState.update { it.copy(incidents = emptyList(), snackbarMessage = "Incident timeline cleared") }
+        }
+    }
+
+    fun trustChangedSshHostKey() {
+        val mismatch = _uiState.value.pendingSshHostKeyChange ?: return
+        val ctx = appContext ?: return
+        com.example.servermonitor.data.repository.SshHostKeyStore(ctx)
+            .trustHostKey(mismatch.hostPort, mismatch.actualFingerprint)
+        _uiState.update { it.copy(pendingSshHostKeyChange = null, connectionError = null) }
+        refresh()
+    }
+
+    fun dismissSshHostKeyChange() {
+        _uiState.update { it.copy(pendingSshHostKeyChange = null) }
+    }
+
+    fun requestRemoveService(serviceId: String) {
+        val svc = _uiState.value.services.find { it.id == serviceId }
+        val deps = ServerMonitorHelpers.resolveCascadeDependents(serviceId, _uiState.value.services)
+        _uiState.update {
+            it.copy(
+                pendingDangerousAction = DangerousActionPreview.RemoveContainer(
+                    serviceId = serviceId,
+                    serviceName = svc?.name ?: serviceId,
+                    dependents = deps
+                )
+            )
+        }
+    }
+
+    fun requestDeleteImage(imageId: String, label: String) {
+        _uiState.update {
+            it.copy(pendingDangerousAction = DangerousActionPreview.DeleteDockerImage(imageId, label))
+        }
+    }
+
+    fun requestDeleteVolume(volumeName: String) {
+        _uiState.update {
+            it.copy(pendingDangerousAction = DangerousActionPreview.DeleteDockerVolume(volumeName))
+        }
+    }
+
+    fun requestDeleteNetwork(networkId: String, label: String) {
+        _uiState.update {
+            it.copy(pendingDangerousAction = DangerousActionPreview.DeleteDockerNetwork(networkId, label))
+        }
+    }
+
+    fun requestRestoreBackup(serviceId: String) {
+        val svcName = _uiState.value.services.find { it.id == serviceId }?.name ?: serviceId
+        val info = _uiState.value.detailBackupInfo
+        _uiState.update {
+            it.copy(
+                pendingDangerousAction = DangerousActionPreview.RestoreServiceBackup(
+                    serviceId = serviceId,
+                    serviceName = svcName,
+                    configPath = info?.configPath ?: "/config",
+                    timestamp = info?.backupTimestamp,
+                    sizeMb = info?.backupSizeMb ?: 0f,
+                    verified = info?.verified ?: false,
+                    fileCount = info?.backupFileCount ?: 0
+                )
+            )
+        }
+    }
+
+    fun dismissDangerousAction() {
+        _uiState.update { it.copy(pendingDangerousAction = null) }
+    }
+
+    fun confirmDangerousAction() {
+        val action = _uiState.value.pendingDangerousAction ?: return
+        _uiState.update { it.copy(pendingDangerousAction = null) }
+        when (action) {
+            is DangerousActionPreview.RemoveContainer -> removeService(action.serviceId)
+            is DangerousActionPreview.DeleteDockerImage -> deleteDockerImage(action.imageId)
+            is DangerousActionPreview.DeleteDockerVolume -> deleteDockerVolume(action.volumeName)
+            is DangerousActionPreview.DeleteDockerNetwork -> deleteDockerNetwork(action.networkId)
+            is DangerousActionPreview.RestoreServiceBackup -> restoreServiceBackup(action.serviceId)
+        }
+    }
+
     companion object {
         fun factory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -1080,6 +1254,7 @@ class ServerMonitorViewModel(
                     return ServerMonitorViewModel(
                         configStore = SharedPrefsServerConfigStore(appContext),
                         metricsHistoryDao = db.metricsHistoryDao(),
+                        incidentDao = db.incidentDao(),
                         alertNotifier = AndroidServerAlertNotifier(appContext),
                         appContext = appContext,
                         onWidgetSync = { snapshot ->

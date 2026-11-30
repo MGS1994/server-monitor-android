@@ -368,4 +368,62 @@ class ServerMonitorViewModelTest {
         vm.muteAlertsForHours(0)
         assertEquals(0L, vm.uiState.value.alertsMutedUntilMs)
     }
+
+    @Test
+    fun helpers_resolveCascadeAndAlerts_coverCpuRamOomAndUnhealthy() {
+        val parent = com.example.servermonitor.data.model.ServiceInfo(
+            id = "gluetun",
+            name = "gluetun",
+            description = "qmcgaw/gluetun",
+            status = ServiceStatus.RUNNING,
+            currentVersion = "latest",
+            port = null,
+            pid = null,
+            cpuPercent = 1f,
+            memoryMb = 64,
+            composeProject = "media",
+            uptime = "Up 2h"
+        )
+        val child = parent.copy(
+            id = "qbittorrent",
+            name = "qbittorrent",
+            networkParent = "gluetun",
+            oomKilled = true,
+            exitCode = 137,
+            healthNote = "unhealthy"
+        )
+        val deps = ServerMonitorHelpers.resolveCascadeDependents("gluetun", listOf(parent, child))
+        assertEquals(listOf("qbittorrent"), deps)
+
+        val grouped = ServerMonitorHelpers.groupServicesByCompose(listOf(parent, child))
+        assertEquals(2, grouped["media"]?.size)
+
+        val server = com.example.servermonitor.data.model.ServerStatus(
+            name = "homelab",
+            host = "192.168.1.7",
+            osInfo = "Linux",
+            uptime = "1d",
+            health = com.example.servermonitor.data.model.ServerHealth.ONLINE,
+            cpuUsagePercent = 95f,
+            memoryUsedGb = 15f,
+            memoryTotalGb = 16f,
+            diskUsedGb = 90f,
+            diskTotalGb = 100f,
+            diskFreeGb = 10f,
+            networkInMbps = 1f,
+            networkOutMbps = 1f,
+            lastUpdatedEpochMs = 0L
+        )
+        val eval = ServerMonitorHelpers.evaluateSnapshotAlerts(
+            snapshot = com.example.servermonitor.data.model.ServerSnapshot(server, listOf(parent, child)),
+            previousStatuses = emptyMap(),
+            includeTransitionCheck = false
+        )
+        val keys = eval.events.map { it.key }.toSet()
+        assertTrue("cpu_high" in keys)
+        assertTrue("mem_high" in keys)
+        assertTrue("disk_high" in keys)
+        assertTrue("svc_qbittorrent" in keys)
+        assertTrue("unhealthy_qbittorrent" in keys)
+    }
 }

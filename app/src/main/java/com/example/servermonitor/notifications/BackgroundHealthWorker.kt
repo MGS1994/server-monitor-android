@@ -5,18 +5,25 @@ import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.example.servermonitor.data.model.ServiceStatus
+import com.example.servermonitor.data.local.IncidentEntity
+import com.example.servermonitor.data.local.MetricsHistoryDatabase
+import com.example.servermonitor.data.model.ServerSnapshot
 import com.example.servermonitor.data.repository.ConnectionMode
 import com.example.servermonitor.data.repository.HttpServerRepository
+import com.example.servermonitor.data.repository.ServerProfile
 import com.example.servermonitor.data.repository.SharedPrefsServerConfigStore
+import com.example.servermonitor.data.repository.SshServerRepository
+import com.example.servermonitor.ui.ServerMonitorHelpers
 import java.util.concurrent.TimeUnit
 
 object AlertPreferences {
     private const val PREFS_NAME = "server_alert_prefs"
     private const val KEY_BG_ENABLED = "bg_alerts_enabled"
+    private const val KEY_BG_SSH_ENABLED = "bg_ssh_alerts_enabled"
     private const val KEY_BG_INTERVAL_MIN = "bg_interval_minutes"
     private const val KEY_MUTED_UNTIL = "alerts_muted_until_ms"
     private const val KEY_ACTIVE_ALERTS = "active_alert_keys"
@@ -29,6 +36,13 @@ object AlertPreferences {
 
     fun setBackgroundAlertsEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_BG_ENABLED, enabled).apply()
+    }
+
+    fun isSshBackgroundAlertsEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_BG_SSH_ENABLED, false)
+
+    fun setSshBackgroundAlertsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_BG_SSH_ENABLED, enabled).apply()
     }
 
     fun getIntervalMinutes(context: Context): Long =
@@ -71,74 +85,91 @@ class BackgroundHealthWorker(
         }
 
         val cfg = SharedPrefsServerConfigStore(applicationContext).load()
-        if (cfg.useDemoMode || cfg.connectionMode != ConnectionMode.AGENT) {
+        if (cfg.useDemoMode) {
             return Result.success()
         }
-        val targets = cfg.profiles
-            .filter { it.baseUrl.isNotBlank() }
-            .ifEmpty {
-                if (cfg.normalizedBaseUrl.isNotBlank()) {
-                    listOf(
-                        com.example.servermonitor.data.repository.ServerProfile(
-                            id = "default",
-                            name = "Server",
-                            baseUrl = cfg.normalizedBaseUrl,
-                            authToken = cfg.authToken,
-                            fallbackUrl = cfg.normalizedFallbackUrl
+
+        val snapshots = mutableListOf<Pair<String, ServerSnapshot>>()
+
+        if (cfg.connectionMode == ConnectionMode.AGENT) {
+            val targets = cfg.profiles
+                .filter { it.baseUrl.isNotBlank() }
+                .ifEmpty {
+                    if (cfg.normalizedBaseUrl.isNotBlank()) {
+                        listOf(
+                            ServerProfile(
+                                id = "default",
+                                name = "Server",
+                                baseUrl = cfg.normalizedBaseUrl,
+                                authToken = cfg.authToken,
+                                fallbackUrl = cfg.normalizedFallbackUrl
+                            )
                         )
-                    )
-                } else emptyList()
+                    } else emptyList()
+                }
+            for (profile in targets) {
+                val primaryUrl = profile.baseUrl.trim().trimEnd('/').let {
+                    if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
+                }
+                val fallbackUrl = profile.fallbackUrl.trim().trimEnd('/').let {
+                    if (it.isBlank()) "" else if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
+                }
+                val repo = HttpServerRepository(
+                    baseUrl = primaryUrl,
+                    authToken = profile.authToken,
+                    fallbackBaseUrl = fallbackUrl
+                )
+                val snap = repo.fetchSnapshot().getOrNull() ?: continue
+                snapshots += (profile.id to snap)
             }
-        if (targets.isEmpty()) return Result.success()
+        } else if (cfg.connectionMode == ConnectionMode.SSH &&
+            AlertPreferences.isSshBackgroundAlertsEnabled(applicationContext) &&
+            cfg.sshHost.isNotBlank()
+        ) {
+            val sshRepo = SshServerRepository(cfg, applicationContext)
+            val snap = sshRepo.fetchLightweightHealthSnapshot().getOrNull()
+            if (snap != null) {
+                snapshots += ("ssh_${cfg.sshHost.trim()}" to snap)
+            }
+        }
+
+        if (snapshots.isEmpty()) return Result.success()
 
         val notifier = AndroidServerAlertNotifier(applicationContext)
+        val incidentDao = MetricsHistoryDatabase.getInstance(applicationContext).incidentDao()
         val previousKeys = AlertPreferences.getActiveAlertKeys(applicationContext)
         val currentKeys = mutableSetOf<String>()
 
-        for (profile in targets) {
-            val primaryUrl = profile.baseUrl.trim().trimEnd('/').let {
-                if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
-            }
-            val fallbackUrl = profile.fallbackUrl.trim().trimEnd('/').let {
-                if (it.isBlank()) "" else if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
-            }
-            val repo = HttpServerRepository(
-                baseUrl = primaryUrl,
-                authToken = profile.authToken,
-                fallbackBaseUrl = fallbackUrl
+        for ((targetKey, snap) in snapshots) {
+            val eval = ServerMonitorHelpers.evaluateSnapshotAlerts(
+                snapshot = snap,
+                previousStatuses = emptyMap(),
+                includeTransitionCheck = false
             )
-            val snap = repo.fetchSnapshot().getOrNull() ?: continue
-            val serverLabel = profile.name.ifBlank { snap.server.name }
+            val nowMs = System.currentTimeMillis()
+            val memPct = snap.server.memoryUsageFraction * 100f
+            val diskPct = snap.server.diskUsageFraction * 100f
 
-            val diskPct = (snap.server.diskUsageFraction * 100f).toInt()
-            if (diskPct >= 85) {
-                val key = "bg_disk_${profile.id}"
-                currentKeys.add(key)
-                if (key !in previousKeys) {
-                    notifier.notify(
-                        key = key,
-                        title = "$serverLabel: Disk usage high ($diskPct%)",
-                        message = "Storage is at $diskPct% (${String.format("%.1f", snap.server.diskFreeGb)} GB free). Open Disk Cleanup to reclaim space."
-                    )
-                }
-            }
-
-            for (svc in snap.services) {
-                val isOom = svc.oomKilled || svc.exitCode == 137
-                val isDown = svc.status == ServiceStatus.ERROR || svc.status == ServiceStatus.STOPPED
-                if (isOom || isDown) {
-                    val key = "bg_svc_${profile.id}_${svc.id}"
-                    currentKeys.add(key)
-                    if (key !in previousKeys) {
-                        val reason = when {
-                            isOom -> "OOM killed (ExitCode 137)"
-                            svc.status == ServiceStatus.ERROR -> "entered ERROR state (exit ${svc.exitCode})"
-                            else -> "stopped unexpectedly"
-                        }
-                        notifier.notify(
-                            key = key,
-                            title = "$serverLabel: ${svc.name} alert",
-                            message = "${svc.name} $reason."
+            for (ev in eval.events) {
+                val scopedKey = "bg_${targetKey}_${ev.key}"
+                currentKeys.add(scopedKey)
+                if (scopedKey !in previousKeys) {
+                    notifier.notify(key = scopedKey, title = ev.title, message = ev.message)
+                    runCatching {
+                        incidentDao.insert(
+                            IncidentEntity(
+                                serverKey = targetKey,
+                                timestampMs = nowMs,
+                                title = ev.title,
+                                summary = ev.message,
+                                serviceName = ev.serviceName,
+                                exitCode = ev.exitCode,
+                                oomKilled = ev.oomKilled,
+                                cpuPercent = snap.server.cpuUsagePercent,
+                                memoryPercent = memPct,
+                                diskPercent = diskPct,
+                                logSnippet = ev.logSnippet
+                            )
                         )
                     }
                 }
@@ -151,6 +182,7 @@ class BackgroundHealthWorker(
 
     companion object {
         private const val WORK_NAME = "server_monitor_bg_health"
+        private const val TEST_WORK_NAME = "server_monitor_bg_test"
 
         fun syncSchedule(context: Context) {
             val wm = WorkManager.getInstance(context)
@@ -168,6 +200,20 @@ class BackgroundHealthWorker(
             wm.enqueueUniquePeriodicWork(
                 WORK_NAME,
                 ExistingPeriodicWorkPolicy.UPDATE,
+                request
+            )
+        }
+
+        fun runImmediateCheckAndNotifyTest(context: Context) {
+            AndroidServerAlertNotifier(context).notify(
+                key = "test_bg_alert",
+                title = "Server Monitor: Background Alerts Active",
+                message = "Notifications are working. High CPU (>=90%), RAM (>=90%), Disk (>=85%), OOM, and container alerts will appear here."
+            )
+            val request = OneTimeWorkRequestBuilder<BackgroundHealthWorker>().build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                TEST_WORK_NAME,
+                androidx.work.ExistingWorkPolicy.REPLACE,
                 request
             )
         }

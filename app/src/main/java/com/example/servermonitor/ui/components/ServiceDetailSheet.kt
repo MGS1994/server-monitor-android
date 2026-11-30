@@ -239,12 +239,13 @@ fun ServiceDetailSheet(
             if (backupInfo?.hasBackup == true) {
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = { showRestoreConfirm = true },
+                    onClick = onRestoreBackup,
                     enabled = !isBusy && !readOnly,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     val ts = backupInfo.backupTimestamp?.let { " ($it)" } ?: ""
-                    Text("Restore Backup$ts")
+                    val vTag = backupInfo.verifyMessage?.let { " • $it" } ?: ""
+                    Text("Restore Backup$ts$vTag")
                 }
             }
 

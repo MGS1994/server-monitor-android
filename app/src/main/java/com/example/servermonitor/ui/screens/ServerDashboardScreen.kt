@@ -557,6 +557,20 @@ fun ServerDashboardScreen(
                                         label = { Text(if (uiState.backgroundIntervalMinutes == 15L) "Switch to 30m" else "Switch to 15m") }
                                     )
                                 }
+
+                                if (uiState.serverConfig.connectionMode == ConnectionMode.SSH) {
+                                    FilterChip(
+                                        selected = uiState.sshBackgroundAlertsEnabled,
+                                        onClick = { viewModel.setSshBackgroundAlerts(!uiState.sshBackgroundAlertsEnabled) },
+                                        label = { Text(if (uiState.sshBackgroundAlertsEnabled) "SSH BG: On" else "SSH BG: Off") }
+                                    )
+                                }
+
+                                FilterChip(
+                                    selected = false,
+                                    onClick = viewModel::triggerTestBackgroundAlert,
+                                    label = { Text("Test Alert") }
+                                )
                             }
                         }
 
@@ -594,6 +608,72 @@ fun ServerDashboardScreen(
                                     onOpenHostTools = { selectedNavTab = 3 },
                                     onOpenDockerResources = { selectedNavTab = 2 }
                                 )
+                            }
+                        }
+
+                        if (uiState.incidents.isNotEmpty()) {
+                            item(key = "incident_timeline") {
+                                var expanded by remember { mutableStateOf(false) }
+                                ElevatedCard(
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { expanded = !expanded },
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Incident Timeline (${uiState.incidents.size})",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                TextButton(onClick = viewModel::clearIncidents) {
+                                                    Text("Clear")
+                                                }
+                                                Text(
+                                                    text = if (expanded) "▾" else "▸",
+                                                    style = MaterialTheme.typography.titleMedium
+                                                )
+                                            }
+                                        }
+                                        val shown = if (expanded) uiState.incidents else uiState.incidents.take(3)
+                                        shown.forEach { inc ->
+                                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                                            val timeStr = remember(inc.timestampMs) {
+                                                java.text.SimpleDateFormat("MM-dd HH:mm", Locale.US)
+                                                    .format(java.util.Date(inc.timestampMs))
+                                            }
+                                            Text(
+                                                text = "$timeStr • ${inc.title}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = "${inc.summary} (CPU ${inc.cpuPercent.toInt()}% • RAM ${inc.memoryPercent.toInt()}% • Disk ${inc.diskPercent.toInt()}%)",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (expanded && inc.logSnippet.isNotBlank()) {
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                                ) {
+                                                    Text(
+                                                        text = inc.logSnippet,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        modifier = Modifier.padding(8.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -704,7 +784,7 @@ fun ServerDashboardScreen(
                                 )
                             }
                         } else if (uiState.groupByCompose) {
-                            val grouped = filtered.groupBy { it.composeProject?.takeIf { p -> p.isNotBlank() } ?: "Standalone" }
+                            val grouped = com.example.servermonitor.ui.ServerMonitorHelpers.groupServicesByCompose(filtered)
                             grouped.forEach { (stackName, stackServices) ->
                                 val isCollapsed = collapsedStacks[stackName] == true
                                 item(key = "stack_header_$stackName", contentType = "stack_header") {
@@ -829,9 +909,15 @@ fun ServerDashboardScreen(
                                 isLoading = uiState.isLoadingDockerResources,
                                 readOnly = readOnly,
                                 onRefresh = viewModel::refreshDockerResources,
-                                onDeleteImage = viewModel::deleteDockerImage,
-                                onDeleteVolume = viewModel::deleteDockerVolume,
-                                onDeleteNetwork = viewModel::deleteDockerNetwork
+                                onDeleteImage = { imgId ->
+                                    val img = uiState.dockerResources?.images?.find { it.id == imgId }
+                                    viewModel.requestDeleteImage(imgId, img?.repoTag ?: imgId)
+                                },
+                                onDeleteVolume = viewModel::requestDeleteVolume,
+                                onDeleteNetwork = { netId ->
+                                    val net = uiState.dockerResources?.networks?.find { it.id == netId }
+                                    viewModel.requestDeleteNetwork(netId, net?.name ?: netId)
+                                }
                             )
                         }
                     }
@@ -875,8 +961,8 @@ fun ServerDashboardScreen(
             onStop = { viewModel.stopService(selected.id) },
             onRestart = { viewModel.requestRestartService(selected.id) },
             onUpdate = { viewModel.requestUpdateService(selected.id) },
-            onRestoreBackup = { viewModel.restoreServiceBackup(selected.id) },
-            onRemove = { viewModel.removeService(selected.id) },
+            onRestoreBackup = { viewModel.requestRestoreBackup(selected.id) },
+            onRemove = { viewModel.requestRemoveService(selected.id) },
             execOutput = uiState.execOutput,
             isExecutingCommand = uiState.isExecutingCommand,
             onExecCommand = { cmd -> viewModel.execInService(selected.id, cmd) },
@@ -959,6 +1045,102 @@ fun ServerDashboardScreen(
             },
             dismissButton = {
                 TextButton(onClick = viewModel::dismissCascadeRestart) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    uiState.pendingDangerousAction?.let { action ->
+        val (title, body, confirmLabel) = when (action) {
+            is com.example.servermonitor.ui.DangerousActionPreview.RemoveContainer -> Triple(
+                "Remove ${action.serviceName}?",
+                buildString {
+                    append("This runs `docker rm -f ${action.serviceName}`.\n\n")
+                    append("• Container writable layer will be deleted.\n")
+                    append("• External volumes & bind mounts stay on disk.")
+                    if (action.dependents.isNotEmpty()) {
+                        append("\n• Dependent containers affected: ${action.dependents.joinToString(", ")}")
+                    }
+                },
+                "Remove Container"
+            )
+            is com.example.servermonitor.ui.DangerousActionPreview.DeleteDockerImage -> Triple(
+                "Delete Docker Image?",
+                "Remove image `${action.label}` (${action.imageId.take(12)}). Any new container using this tag will need to re-pull it.",
+                "Delete Image"
+            )
+            is com.example.servermonitor.ui.DangerousActionPreview.DeleteDockerVolume -> Triple(
+                "Delete Docker Volume?",
+                "Permanently delete volume `${action.volumeName}` and all data stored inside it. This cannot be undone.",
+                "Delete Volume"
+            )
+            is com.example.servermonitor.ui.DangerousActionPreview.DeleteDockerNetwork -> Triple(
+                "Delete Docker Network?",
+                "Remove Docker network `${action.label}` (${action.networkId.take(12)}).",
+                "Delete Network"
+            )
+            is com.example.servermonitor.ui.DangerousActionPreview.RestoreServiceBackup -> Triple(
+                "Restore ${action.serviceName} Backup?",
+                buildString {
+                    append("Target path: ${action.configPath}\n")
+                    append("Archive size: ${String.format(Locale.US, "%.1f", action.sizeMb)} MB\n")
+                    action.timestamp?.let { append("Created: $it\n") }
+                    append(
+                        if (action.verified) "Integrity: Verified (${action.fileCount} entries)\n\n"
+                        else "Integrity: Unverified\n\n"
+                    )
+                    append("${action.serviceName} will be stopped, its config overwritten, and restarted.")
+                },
+                "Restore Backup"
+            )
+        }
+        AlertDialog(
+            onDismissRequest = viewModel::dismissDangerousAction,
+            title = { Text(title) },
+            text = { Text(body) },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmDangerousAction,
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text(confirmLabel)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissDangerousAction) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    uiState.pendingSshHostKeyChange?.let { mismatch ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissSshHostKeyChange,
+            title = { Text("SSH Host Key Changed") },
+            text = {
+                Text(
+                    "The SSH key for ${mismatch.hostPort} does not match the previously trusted fingerprint.\n\n" +
+                        "Expected: ${mismatch.expectedFingerprint}\n" +
+                        "Actual: ${mismatch.actualFingerprint}\n\n" +
+                        "If you reinstalled the server or rotated SSH keys, tap Trust New Key. Otherwise cancel to stay safe."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::trustChangedSshHostKey,
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Trust New Key")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissSshHostKeyChange) {
                     Text("Cancel")
                 }
             }

@@ -27,7 +27,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.3.0"
+AGENT_VERSION = "2.4.0"
 HOST = os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -743,6 +743,16 @@ def _find_config_mount(service_id):
     return None
 
 
+def _verify_service_backup_archive(backup_file):
+    if not os.path.isfile(backup_file):
+        return False, 0, "Backup archive not found"
+    rc, out, err = run_cmd(["tar", "-tzf", backup_file], timeout=30)
+    if rc != 0:
+        return False, 0, err or "Archive integrity check failed"
+    count = len([line for line in out.splitlines() if line.strip()])
+    return True, count, f"Verified • {count} entries"
+
+
 def _get_service_backup_info(service_id):
     config_path = _find_config_mount(service_id)
     est_mb = 0.0
@@ -759,10 +769,14 @@ def _get_service_backup_info(service_id):
     has_backup = os.path.isfile(backup_file)
     backup_ts = None
     backup_mb = 0.0
+    verified = False
+    file_count = 0
+    verify_msg = None
     if has_backup:
         st = os.stat(backup_file)
         backup_mb = round(st.st_size / (1024 * 1024), 1)
         backup_ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
+        verified, file_count, verify_msg = _verify_service_backup_archive(backup_file)
     return {
         "hasConfig": bool(config_path and os.path.isdir(config_path)),
         "configPath": config_path or "",
@@ -771,6 +785,9 @@ def _get_service_backup_info(service_id):
         "hasBackup": has_backup,
         "backupTimestamp": backup_ts,
         "backupSizeMb": backup_mb,
+        "verified": verified,
+        "backupFileCount": file_count,
+        "verifyMessage": verify_msg,
     }
 
 
@@ -783,6 +800,9 @@ def _create_service_backup(service_id):
     rc, _, err = run_cmd(["tar", "-czf", backup_file, "-C", config_path, "."], timeout=180)
     if rc != 0:
         raise RuntimeError(err or "tar backup failed")
+    ok, _, vmsg = _verify_service_backup_archive(backup_file)
+    if not ok:
+        raise RuntimeError(f"Backup verification failed: {vmsg}")
     return backup_file
 
 
@@ -1296,6 +1316,19 @@ class AgentHandler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"error": str(e)})
             except LookupError as e:
                 return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m_backup_verify = re.match(r"^/api/services/([^/]+)/backup-verify$", path)
+        if m_backup_verify:
+            service_id = m_backup_verify.group(1)
+            try:
+                validate_service_id(service_id)
+                backup_file = os.path.join(_BACKUP_DIR, f"{service_id}-latest.tar.gz")
+                ok, count, msg = _verify_service_backup_archive(backup_file)
+                return self._send_json(200, {"verified": ok, "fileCount": count, "message": msg})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 

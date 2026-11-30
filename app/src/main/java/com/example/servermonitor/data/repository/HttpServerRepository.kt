@@ -163,6 +163,7 @@ class HttpServerRepository(
         runCatching {
             val json = requestJson("GET", "$baseUrl/api/services/$serviceId/backup-info")
             val ts = json.optString("backupTimestamp", "").takeIf { it.isNotBlank() && it != "null" }
+            val verifyMsg = json.optString("verifyMessage", "").takeIf { it.isNotBlank() && it != "null" }
             com.example.servermonitor.data.model.ServiceBackupInfo(
                 hasConfig = json.optBoolean("hasConfig", false),
                 configPath = json.optString("configPath", ""),
@@ -170,7 +171,10 @@ class HttpServerRepository(
                 freeGb = json.optDouble("freeGb", 0.0).toFloat(),
                 hasBackup = json.optBoolean("hasBackup", false),
                 backupTimestamp = ts,
-                backupSizeMb = json.optDouble("backupSizeMb", 0.0).toFloat()
+                backupSizeMb = json.optDouble("backupSizeMb", 0.0).toFloat(),
+                verified = json.optBoolean("verified", false),
+                backupFileCount = json.optInt("backupFileCount", 0),
+                verifyMessage = verifyMsg
             )
         }
     }

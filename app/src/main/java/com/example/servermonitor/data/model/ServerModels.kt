@@ -204,7 +204,10 @@ data class ServiceBackupInfo(
     val freeGb: Float = 0f,
     val hasBackup: Boolean = false,
     val backupTimestamp: String? = null,
-    val backupSizeMb: Float = 0f
+    val backupSizeMb: Float = 0f,
+    val verified: Boolean = false,
+    val backupFileCount: Int = 0,
+    val verifyMessage: String? = null
 )
 
 @Immutable

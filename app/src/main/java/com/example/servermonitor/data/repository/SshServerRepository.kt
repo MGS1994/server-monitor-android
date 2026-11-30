@@ -34,7 +34,8 @@ import java.util.concurrent.ConcurrentHashMap
  * Reuses a persistent pooled SSH Session per host/user to avoid repeated key-exchange CPU spikes.
  */
 class SshServerRepository(
-    private val config: ServerConfig
+    private val config: ServerConfig,
+    private val appContext: android.content.Context? = null
 ) : ServerRepository {
 
     companion object {
@@ -79,6 +80,18 @@ class SshServerRepository(
         session.serverAliveInterval = 30_000
         session.serverAliveCountMax = 2
         session.connect(10_000)
+        val hostKey = session.hostKey
+        if (appContext != null && hostKey != null) {
+            try {
+                SshHostKeyStore(appContext).verifyOrTrust(
+                    "${config.sshHost.trim()}:${config.sshPort}",
+                    hostKey.key.toByteArray(Charsets.UTF_8)
+                )
+            } catch (e: SshHostKeyMismatchException) {
+                runCatching { session.disconnect() }
+                throw e
+            }
+        }
         sessionPool[key] = session
         return session
     }
@@ -145,6 +158,39 @@ class SshServerRepository(
                 throw IllegalStateException("SSH command failed ($code)")
             }
             parseSshSnapshot(output)
+        }
+    }
+
+    /**
+     * Lightweight background health check that skips heavy `docker stats --no-stream` and `top -bn1`.
+     * Uses `/proc/loadavg` + `nproc` for CPU load estimate, `/proc/meminfo`, `df`, and `docker ps -a`.
+     */
+    suspend fun fetchLightweightHealthSnapshot(): Result<ServerSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            val script = """
+                echo "===HOST==="; hostname; uname -sr; nproc; uname -m
+                echo "===UPTIME==="; cat /proc/uptime
+                echo "===MEM==="; grep -E '^(MemTotal|MemAvailable|MemFree):' /proc/meminfo
+                echo "===LOAD==="; cat /proc/loadavg
+                echo "===DF==="; df -B1 -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs
+                echo "===PS==="; docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
+            """.trimIndent()
+            val (code, output) = runSsh(script, timeoutMs = 15_000)
+            if (code != 0 && output.isBlank()) {
+                throw IllegalStateException("SSH lightweight check failed ($code)")
+            }
+            val snap = parseSshSnapshot(output)
+            val load1m = output.lineSequence()
+                .dropWhile { it.trim() != "===LOAD===" }
+                .drop(1)
+                .firstOrNull()
+                ?.trim()
+                ?.split(" ")
+                ?.firstOrNull()
+                ?.toFloatOrNull() ?: 0f
+            val cores = snap.server.cpuCores.coerceAtLeast(1)
+            val estCpuPct = ((load1m / cores) * 100f).coerceIn(0f, 100f)
+            snap.copy(server = snap.server.copy(cpuUsagePercent = estCpuPct))
         }
     }
 
