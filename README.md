@@ -52,7 +52,10 @@ Read the full **[Privacy Policy](PRIVACY_POLICY.md)**. Before installing, here i
 
 - **Homelab Dark Bento UI & 4-Tab Navigation**: OLED-friendly Midnight Slate theme with tabular numerals (`tnum`), circular CPU/Memory arc gauges, expandable multi-drive storage, and dedicated **Overview**, **Services**, **Docker**, and **Host** tabs, plus a 1-tap top-bar **Server Switcher** pill.
 - **Real-Time Updates (SSE) & Configurable Refresh**: Streams live host metrics and container states over Server-Sent Events (`GET /api/events`), or poll at a configurable interval (`2s`, `5s`, `10s`, `30s`, `1m`) in **Settings → Refresh Interval**.
-- **Agentless SSH Mode (Password + Private Key)**: Connect directly to your Linux/Docker host over SSH (`host`, `user`, `port`, password or Ed25519/RSA private key + passphrase) without installing `server_agent.py`.
+- **Agentless SSH Mode with Connection Pooling (Password + Private Key)**: Connect directly to your Linux/Docker host over SSH (`host`, `user`, `port`, password or Ed25519/RSA private key + passphrase) without installing `server_agent.py`. Reuses a persistent pooled SSH session to avoid repeated handshake CPU spikes.
+- **Background Health & OOM Alerts (`WorkManager`) + Mute Mode**: Optional 15- or 30-minute background checks notify you when a container stops/OOM-kills (`ExitCode 137`) or disk usage reaches `>= 85%`, with a quick **1h / 4h / 24h Mute Alerts** toggle for maintenance.
+- **Compose Stack Grouping & Cascade Restart Warning**: Toggle between **Flat List** and **Grouped: Stack** (`com.docker.compose.project`), with automatic warnings before restarting a shared network/dependency parent container.
+- **One-Tap Disk Cleanup Preview & Backup Removal**: Scrollable preview dialog showing Docker images (**IN USE** vs **UNUSED**), stopped containers, unused volumes, build cache, systemd journal logs, and selectable backup files (`server_agent.py.bak`, `backups/*.tar.gz`) before deleting anything.
 - **Live, 1h, 24h & 7d Metrics History**: `server_agent.py` records 1 sample/minute in SQLite (`metrics_history.db`, 7-day retention) and the Android app caches history in **Room** with **Live / 1h / 24h / 7d** sparkline charts.
 - **Pin / Favorite & Sort Services**: Star/pin favorite containers (`jellyfin`, `sonarr`, etc.) to the top with `↑` / `↓` custom ordering, and sort by **Pinned**, **Name A–Z**, **Running**, **CPU ↓**, or **Memory ↓**.
 - **1-Tap Inline Service Controls**: Compact `30dp` action pills (**Pause**, **Stop**, **Start**, **Restart**, **Update**) right on every service card, plus **Remove Container (`docker rm`)** in the detail sheet:
@@ -60,7 +63,7 @@ Read the full **[Privacy Policy](PRIVACY_POLICY.md)**. Before installing, here i
   - Automatically falls back to **Watchtower one-shot** (`containrrr/watchtower --run-once --cleanup`) for **CasaOS** apps and standalone containers.
 - **Pinned-Tag & `:latest` Update Detection**: Checks both `:latest` manifest digests and newer stable Docker Hub tags for pinned images.
 - **On-Demand Pre-Update Backup & Restore**: Checks `/config` size and free disk space before updating, with **Backup & Update**, **Update Only**, and confirmed **Restore Backup** in the Service Detail sheet.
-- **Interactive Container Shell (`docker exec`) & Terminal Logs**: Run quick commands (`ls -la`, `ps aux`, `df -h`, `env`) with command history chips & Copy output, plus a dark terminal log viewer with **Tail** auto-scroll, Copy, and color-coded `ERROR`/`WARN` lines.
+- **Interactive Container Shell (`docker exec`) & Terminal Logs**: Run quick commands (`ls -la`, `ps aux`, `df -h`, `env`) with command history chips & Copy output, plus a dark terminal log viewer with search, **Errors & Warnings** filter, **Tail** auto-scroll, **Copy**, **Share**, and color-coded `ERROR`/`WARN` lines.
 - **Per-Service Network I/O & Multi-Drive Disk Bar**: Live RX/TX Mbps speeds (`NetIO`) per container, and combined local physical storage on the main **Disk** row (excluding cloud/FUSE mounts from local %) that expands inline to show every drive.
 - **System & CPU Info + Redesigned Host Tools**: Displays CPU model, core/thread count, architecture, and temperature, alongside Material 3 cards for **Memory & Swap**, **Mounted Drives**, **Tailscale** status/peers, and **Top Processes**.
 - **Docker Resources Manager & Prune**: Inspect and delete individual unused **Images**, **Volumes**, and **Networks**, or prune all unused images (`docker image prune -a -f`).
@@ -107,7 +110,7 @@ sudo systemctl daemon-reload 2>/dev/null || true
 ## 2. Android App Installation
 
 ### Option A: Install Pre-built APK (or use In-App Updater / Obtainium)
-1. Download `server-monitor-v2.2.0.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
+1. Download `server-monitor-v2.3.0.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
 2. Open it in your phone's **Files** app and allow **Install unknown apps** if prompted.
    - *Upgrading from `v2.1.0` or earlier:* Starting with `v2.2.0`, APKs are signed with a permanent release keystore instead of a debug key, so please **uninstall the older debug build once** before installing `v2.2.0` (all future updates from `v2.2.0+` will install in-place).
    - *Note on Google Play Protect:* Because GitHub APKs are sideloaded outside the Play Store, Android may still show *"Unrecognized developer"*. Tap **More details → Install anyway** (or build directly from source below).
@@ -151,6 +154,7 @@ The APK will be generated at:
 | `GET` | `/api/services/{id}/inspect` | Inspect container networks, mounts & masked env |
 | `GET` | `/api/services/{id}/backup-info` | Estimate `/config` backup size & free disk space |
 | `GET` | `/api/docker/resources` | List Docker images, volumes, and networks |
+| `GET` | `/api/disk-cleanup/preview` | Inspect cleanable Docker, journal & backup items (in-use vs unused) |
 | `GET` | `/api/host/processes` | Top 15 host processes by CPU |
 | `GET` | `/api/host/tools` | `df -h`, memory/swap, and `tailscale status` |
 | `POST` | `/api/services/{id}/start` | Start or unpause container |
@@ -163,6 +167,8 @@ The APK will be generated at:
 | `POST` | `/api/services/{id}/exec` | Run a shell command inside container (`docker exec`) |
 | `POST` | `/api/agent/self-update` | Download latest `server_agent.py`, verify syntax & restart |
 | `POST` | `/api/docker/prune` | Run `docker image prune -a -f` |
+| `POST` | `/api/docker/check-updates` | Force-refresh container image update checks |
+| `POST` | `/api/disk-cleanup/execute` | Execute selected disk cleanup & backup removal items |
 | `POST` | `/api/docker/images/delete?id=...` | Delete an unused Docker image |
 | `POST` | `/api/docker/volumes/delete?name=...` | Delete an unused Docker volume |
 | `POST` | `/api/docker/networks/delete?id=...` | Delete an unused Docker network |
