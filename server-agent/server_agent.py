@@ -27,7 +27,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.5.1"
+AGENT_VERSION = "2.6.0"
 HOST = os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -1673,7 +1673,24 @@ class AgentHandler(BaseHTTPRequestHandler):
                 cmd = (payload.get("command") or "").strip()
                 if not cmd:
                     return self._send_json(400, {"error": "Empty command"})
+                allow_shell = os.environ.get("ALLOW_HOST_SHELL", "false").lower() in ("1", "true", "yes")
+                safe_presets = {
+                    "uptime -p": ["uptime", "-p"],
+                    "apt list --upgradable 2>/dev/null | head -n 25": ["apt", "list", "--upgradable"],
+                    "tailscale status": ["tailscale", "status"],
+                    "ss -tulpn | head -n 20": ["ss", "-tulpn"],
+                    "df -hT": ["df", "-hT"],
+                }
                 self._audit("host_quick_command", cmd[:80])
+                if cmd in safe_presets:
+                    rc, out, err = run_cmd(safe_presets[cmd], timeout=25)
+                    lines = (out or err or "(no output)").splitlines()[:25]
+                    return self._send_json(200, {"exitCode": rc, "output": "\n".join(lines)})
+                if not allow_shell:
+                    return self._send_json(
+                        403,
+                        {"error": "Custom host shell commands require ALLOW_HOST_SHELL=true on the agent; only preset read-only actions are enabled."}
+                    )
                 proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30)
                 combined = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
                 return self._send_json(200, {"exitCode": proc.returncode, "output": combined or "(no output)"})

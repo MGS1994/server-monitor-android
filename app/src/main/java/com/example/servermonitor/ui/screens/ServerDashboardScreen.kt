@@ -297,12 +297,12 @@ fun ServerDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val navItems = listOf(
-                            Triple(0, "Overview", Icons.Default.Home),
-                            Triple(1, "Services", Icons.Default.List),
-                            Triple(2, "Docker", Icons.Default.Build),
-                            Triple(3, "Host", Icons.Default.Info)
+                            Triple(0, "Overview", com.example.servermonitor.R.drawable.ic_nav_overview),
+                            Triple(1, "Services", com.example.servermonitor.R.drawable.ic_nav_services),
+                            Triple(2, "Docker", com.example.servermonitor.R.drawable.ic_nav_docker),
+                            Triple(3, "Host", com.example.servermonitor.R.drawable.ic_nav_host)
                         )
-                        navItems.forEach { (idx, label, icon) ->
+                        navItems.forEach { (idx, label, iconRes) ->
                             val selected = selectedNavTab == idx
                             val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             Surface(
@@ -317,7 +317,12 @@ fun ServerDashboardScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+                                    Icon(
+                                        painter = androidx.compose.ui.res.painterResource(iconRes),
+                                        contentDescription = label,
+                                        tint = tint,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                     Text(
                                         text = label,
                                         style = MaterialTheme.typography.labelSmall,

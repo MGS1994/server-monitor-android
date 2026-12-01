@@ -439,4 +439,21 @@ class ServerMonitorViewModelTest {
         assertEquals("AA:BB:CC:DD:EE:FF", cfg.wolMac)
         assertTrue(cfg.biometricSafeMode)
     }
+
+    @Test
+    fun cleartextGuard_allowsLanAndTailscaleOnly() {
+        val repo = com.example.servermonitor.data.repository.HttpServerRepository
+        assertTrue(repo.isPrivateOrLocalCleartextAllowed("192.168.1.7"))
+        assertTrue(repo.isPrivateOrLocalCleartextAllowed("10.0.0.5"))
+        assertTrue(repo.isPrivateOrLocalCleartextAllowed("172.16.10.2"))
+        assertTrue(repo.isPrivateOrLocalCleartextAllowed("100.64.0.10"))
+        assertTrue(repo.isPrivateOrLocalCleartextAllowed("homelab.ts.net"))
+        assertTrue(repo.isPrivateOrLocalCleartextAllowed("nas.local"))
+        assertTrue(repo.isPrivateOrLocalCleartextAllowed("localhost"))
+
+        assertFalse(repo.isPrivateOrLocalCleartextAllowed("example.com"))
+        assertFalse(repo.isPrivateOrLocalCleartextAllowed("8.8.8.8"))
+        assertFalse(repo.isPrivateOrLocalCleartextAllowed("172.32.0.1"))
+        assertFalse(repo.isPrivateOrLocalCleartextAllowed("100.128.0.1"))
+    }
 }

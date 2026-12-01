@@ -22,8 +22,8 @@ android {
         applicationId = "com.example.servermonitor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "2.5.1"
+        versionCode = 14
+        versionName = "2.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -36,6 +36,7 @@ android {
         }
         create("play") {
             dimension = "distribution"
+            applicationId = "io.github.mgs1994.servermonitor"
             buildConfigField("boolean", "ENABLE_SELF_UPDATE", "false")
         }
     }
@@ -53,8 +54,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

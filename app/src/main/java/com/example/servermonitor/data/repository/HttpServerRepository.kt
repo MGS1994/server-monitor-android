@@ -44,7 +44,44 @@ class HttpServerRepository(
         .connectTimeout(if (fallbackBaseUrl.isNotBlank()) 1500 else 8000, TimeUnit.MILLISECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .addInterceptor { chain ->
+            val req = chain.request()
+            if (!req.isHttps && !isPrivateOrLocalCleartextAllowed(req.url.host)) {
+                throw IOException("Cleartext HTTP is restricted to LAN/Tailscale hosts (${req.url.host}). Use HTTPS for public domains.")
+            }
+            chain.proceed(req)
+        }
         .build()
+
+    companion object {
+        fun isPrivateOrLocalCleartextAllowed(rawHost: String): Boolean {
+            val host = rawHost.trim().lowercase().removePrefix("[").removeSuffix("]")
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host == "::1") return true
+            if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home") ||
+                host.endsWith(".internal") || host.endsWith(".ts.net")
+            ) {
+                return true
+            }
+            val octets = host.split(".")
+            if (octets.size == 4) {
+                val b0 = octets[0].toIntOrNull() ?: return false
+                val b1 = octets[1].toIntOrNull() ?: return false
+                val b2 = octets[2].toIntOrNull() ?: return false
+                val b3 = octets[3].toIntOrNull() ?: return false
+                if (b0 !in 0..255 || b1 !in 0..255 || b2 !in 0..255 || b3 !in 0..255) return false
+                return when {
+                    b0 == 10 -> true // RFC 1918 10.0.0.0/8
+                    b0 == 172 && b1 in 16..31 -> true // RFC 1918 172.16.0.0/12
+                    b0 == 192 && b1 == 168 -> true // RFC 1918 192.168.0.0/16
+                    b0 == 100 && b1 in 64..127 -> true // Tailscale CGNAT 100.64.0.0/10
+                    b0 == 127 -> true // Loopback 127.0.0.0/8
+                    else -> false
+                }
+            }
+            return false
+        }
+    }
 
     private val sseClient: OkHttpClient = client.newBuilder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
