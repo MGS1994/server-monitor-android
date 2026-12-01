@@ -187,10 +187,13 @@ fun ServerOverviewCard(
             BentoGaugeCard(
                 title = "CPU",
                 centerLabel = String.format(Locale.US, "%.0f%%", server.cpuUsagePercent),
-                subtitle = server.cpuTempC?.let { String.format(Locale.US, "%.1f°C", it) }
-                    ?: (server.cpuCores.takeIf { it > 0 }?.let { "$it cores" } ?: "Load"),
+                subtitle = buildList {
+                    server.cpuCores.takeIf { it > 0 }?.let { add("$it cores") }
+                    server.cpuTempC?.let { add(String.format(Locale.US, "%.0f°C", it)) }
+                }.joinToString(" • ").ifBlank { "Load" },
                 progress = (server.cpuUsagePercent / 100f).coerceIn(0f, 1f),
                 history = cpuHistory,
+                accentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f)
             )
             BentoGaugeCard(
@@ -199,22 +202,23 @@ fun ServerOverviewCard(
                 subtitle = String.format(Locale.US, "%.1f / %.0f GB", server.memoryUsedGb, server.memoryTotalGb),
                 progress = server.memoryUsageFraction,
                 history = memoryHistory,
+                accentColor = StatusColors.memoryPurple,
                 modifier = Modifier.weight(1f)
             )
         }
 
-        // Second Bento Row: Containers Summary + Top Consumer + Connection Tile
+        // Second Bento Row: Containers Summary + Top Consumer
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                color = StatusColors.frostedCardBg,
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.dp, StatusColors.frostedBorder),
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(22.dp))
                     .clickable(onClick = onOpenServicesTab)
             ) {
                 Column(
@@ -256,12 +260,12 @@ fun ServerOverviewCard(
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                color = StatusColors.frostedCardBg,
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.dp, StatusColors.frostedBorder),
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(22.dp))
                     .clickable(enabled = topConsumerTitle != null, onClick = onOpenTopConsumer)
             ) {
                 Column(
@@ -291,135 +295,88 @@ fun ServerOverviewCard(
             }
         }
 
-        // Storage & Network Bento Card
+        // Storage Bento Card
         Surface(
             color = StatusColors.frostedCardBg,
             shape = RoundedCornerShape(22.dp),
             border = BorderStroke(1.dp, StatusColors.frostedBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                val diskFreeText = if (server.diskFreeGb > 0f) {
-                    String.format(Locale.US, " (%.0f GB free)", server.diskFreeGb)
-                } else {
-                    ""
-                }
-                val diskLabel = if (server.disks.size > 1) {
-                    "Disk (${server.disks.size} drives)"
-                } else {
-                    "Disk"
-                }
-
-                Column(
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val diskPct = (server.diskUsageFraction * 100f).toInt()
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = server.disks.isNotEmpty()) {
-                            disksExpanded = !disksExpanded
-                        }
-                        .padding(vertical = 2.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            MetricProgressRow(
-                                label = diskLabel,
-                                valueLabel = String.format(
-                                    Locale.US,
-                                    "%.0f / %.0f GB%s",
-                                    server.diskUsedGb,
-                                    server.diskTotalGb,
-                                    diskFreeText
-                                ),
-                                progress = server.diskUsageFraction
-                            )
-                        }
-                        if (server.disks.isNotEmpty()) {
-                            Icon(
-                                imageVector = if (disksExpanded) {
-                                    Icons.Default.KeyboardArrowUp
-                                } else {
-                                    Icons.Default.KeyboardArrowDown
-                                },
-                                contentDescription = if (disksExpanded) "Collapse drives" else "Expand drives",
-                                modifier = Modifier
-                                    .padding(start = 4.dp)
-                                    .size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(visible = disksExpanded && server.disks.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 10.dp, top = 8.dp, end = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            server.disks.forEach { disk ->
-                                val tag = if (disk.isLocal) "" else " • Cloud"
-                                MetricProgressRow(
-                                    label = "${disk.mountPoint}$tag",
-                                    valueLabel = String.format(
-                                        Locale.US,
-                                        "%.0f / %.0f GB (%.0f GB free)",
-                                        disk.usedGb,
-                                        disk.totalGb,
-                                        disk.freeGb
-                                    ),
-                                    progress = disk.usageFraction
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
+                        .clickable(enabled = server.disks.isNotEmpty()) { disksExpanded = !disksExpanded },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_swap_vert),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "Network",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Text(
+                        text = if (server.disks.size > 1) "Storage (${server.disks.size} drives)" else "Storage",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "$diskPct% used",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { server.diskUsageFraction },
+                    color = if (diskPct >= 85) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(9.dp)
+                        .clip(RoundedCornerShape(50))
+                )
+
+                val visibleDisks = if (disksExpanded) server.disks else server.disks.take(2)
+                if (visibleDisks.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        visibleDisks.forEach { disk ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (disk.isLocal) disk.mountPoint else "${disk.mountPoint} • Cloud",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "%.0f / %.0f GB", disk.usedGb, disk.totalGb),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                        if (server.disks.size > 2) {
+                            Text(
+                                text = if (disksExpanded) "Show fewer drives ▴" else "Show all ${server.disks.size} drives ▾",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable { disksExpanded = !disksExpanded }
+                            )
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = String.format(Locale.US, "↓ %.1f Mbps", server.networkInMbps),
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            color = StatusColors.running,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = String.format(Locale.US, "↑ %.1f Mbps", server.networkOutMbps),
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                } else {
+                    Text(
+                        text = String.format(Locale.US, "%.0f / %.0f GB (%.0f GB free)", server.diskUsedGb, server.diskTotalGb, server.diskFreeGb),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 server.dockerDiskSummary?.let { dockerDisk ->
-                    Spacer(modifier = Modifier.height(10.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = StatusColors.frostedBorder)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -442,7 +399,66 @@ fun ServerOverviewCard(
                                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Prune")
+                            Text("Cleanup")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Network Bento Card
+        Surface(
+            color = StatusColors.frostedCardBg,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, StatusColors.frostedBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Network",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = String.format(Locale.US, "RX %.1f Mbps", server.networkInMbps),
+                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Download",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = String.format(Locale.US, "TX %.1f Mbps", server.networkOutMbps),
+                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                color = StatusColors.running,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Upload",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -481,6 +497,7 @@ private fun BentoGaugeCard(
     subtitle: String,
     progress: Float,
     history: List<Float>,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier
 ) {
     val animated by animateFloatAsState(
@@ -490,8 +507,8 @@ private fun BentoGaugeCard(
     )
     val gaugeColor = when {
         progress >= 0.85f -> MaterialTheme.colorScheme.error
-        progress >= 0.65f -> StatusColors.paused
-        else -> MaterialTheme.colorScheme.primary
+        progress >= 0.70f -> StatusColors.paused
+        else -> accentColor
     }
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
 
@@ -504,11 +521,11 @@ private fun BentoGaugeCard(
         Column(
             modifier = Modifier.padding(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -516,48 +533,48 @@ private fun BentoGaugeCard(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
             }
             Box(
-                modifier = Modifier.size(84.dp),
+                modifier = Modifier.size(96.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(modifier = Modifier.size(78.dp)) {
+                Canvas(modifier = Modifier.size(88.dp)) {
                     val stroke = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round)
-                    val glowStroke = Stroke(width = 16.dp.toPx(), cap = StrokeCap.Round)
+                    val glowStroke = Stroke(width = 18.dp.toPx(), cap = StrokeCap.Round)
                     drawArc(
                         color = trackColor,
-                        startAngle = 140f,
-                        sweepAngle = 260f,
+                        startAngle = -90f,
+                        sweepAngle = 360f,
                         useCenter = false,
                         style = stroke
                     )
                     drawArc(
-                        color = gaugeColor.copy(alpha = 0.18f),
-                        startAngle = 140f,
-                        sweepAngle = 260f * animated,
+                        color = gaugeColor.copy(alpha = 0.22f),
+                        startAngle = -90f,
+                        sweepAngle = 360f * animated,
                         useCenter = false,
                         style = glowStroke
                     )
                     drawArc(
                         color = gaugeColor,
-                        startAngle = 140f,
-                        sweepAngle = 260f * animated,
+                        startAngle = -90f,
+                        sweepAngle = 360f * animated,
                         useCenter = false,
                         style = stroke
                     )
                 }
                 Text(
                     text = centerLabel,
-                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold
                 )
             }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
             if (history.size >= 2) {
                 SparklineChart(
                     values = history,
