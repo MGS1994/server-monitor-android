@@ -1,0 +1,1 @@
+Monitor Docker, systemd, drives & hosts over LAN, Tailscale, or SSH.

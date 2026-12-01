@@ -1,0 +1,26 @@
+Categories:
+  - System
+  - Internet
+License: MIT
+AuthorName: MGS1994
+SourceCode: https://github.com/MGS1994/server-monitor-android
+IssueTracker: https://github.com/MGS1994/server-monitor-android/issues
+Changelog: https://github.com/MGS1994/server-monitor-android/releases
+
+AutoName: Server Monitor
+
+RepoType: git
+Repo: https://github.com/MGS1994/server-monitor-android.git
+
+Builds:
+  - versionName: 2.6.1
+    versionCode: 15
+    commit: v2.6.1
+    subdir: app
+    gradle:
+      - play
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 2.6.1
+CurrentVersionCode: 15

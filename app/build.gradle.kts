@@ -22,8 +22,8 @@ android {
         applicationId = "com.example.servermonitor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "2.6.0"
+        versionCode = 15
+        versionName = "2.6.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -82,10 +82,20 @@ android {
         arg("room.schemaLocation", "$projectDir/schemas")
     }
 
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     applicationVariants.all {
+        val flavor = this.flavorName
         outputs.all {
             val outputImpl = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
-            outputImpl.outputFileName = "server-monitor-v${versionName}.apk"
+            outputImpl.outputFileName = if (flavor == "play") {
+                "server-monitor-v${versionName}-fdroid.apk"
+            } else {
+                "server-monitor-v${versionName}.apk"
+            }
         }
     }
 }

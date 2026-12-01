@@ -1,0 +1,3 @@
+• Disabled AGP dependenciesInfo block for F-Droid & IzzyOnDroid compliance
+• Added Fastlane store metadata and screenshots
+• Includes all v2.6.0 features: Network tile moved up, custom nav icons, OkHttp LAN/Tailscale cleartext guard, host quick-command allowlist, and R8 APK shrinking (2.9 MB)
