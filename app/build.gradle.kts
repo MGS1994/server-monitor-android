@@ -22,8 +22,8 @@ android {
         applicationId = "com.example.servermonitor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.4.0"
+        versionCode = 12
+        versionName = "2.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -109,6 +109,9 @@ dependencies {
     implementation(libs.okhttp.sse)
     implementation(libs.jsch)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.biometric)
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
+    implementation(libs.zxing.android.embedded)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)

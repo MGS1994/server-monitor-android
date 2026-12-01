@@ -72,8 +72,30 @@ fun ServerConfigSheet(
     var profiles by remember(currentConfig) { mutableStateOf(currentConfig.profiles) }
     var activeProfileId by remember(currentConfig) { mutableStateOf(currentConfig.activeProfileId) }
     var profileName by remember { mutableStateOf("") }
+    var wolMac by remember(currentConfig) { mutableStateOf(currentConfig.wolMac) }
+    var wolBroadcast by remember(currentConfig) { mutableStateOf(currentConfig.wolBroadcast) }
+    var biometricSafeMode by remember(currentConfig) { mutableStateOf(currentConfig.biometricSafeMode) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf("") }
+    var qrStatus by remember { mutableStateOf<String?>(null) }
 
     val context = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val qrLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = com.journeyapps.barcodescanner.ScanContract()
+    ) { result ->
+        val raw = result.contents ?: return@rememberLauncherForActivityResult
+        val parsed = com.example.servermonitor.data.repository.ServerConfigCodec.parseQrUri(raw)
+        if (parsed != null) {
+            baseUrl = parsed.first
+            authToken = parsed.second
+            useDemoMode = false
+            connectionMode = com.example.servermonitor.data.repository.ConnectionMode.AGENT
+            qrStatus = "Imported URL & token from QR code"
+        } else {
+            qrStatus = "Unrecognized QR format (expected servermonitor://connect?...)"
+        }
+    }
     val scope = rememberCoroutineScope()
     val currentAppVersion = remember { AppUpdater.currentVersionName(context) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -118,6 +140,41 @@ fun ServerConfigSheet(
             }
 
             if (connectionMode == com.example.servermonitor.data.repository.ConnectionMode.AGENT) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val opts = com.journeyapps.barcodescanner.ScanOptions().apply {
+                                setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+                                setPrompt("Scan `server_agent.py --qr` code")
+                                setBeepEnabled(false)
+                            }
+                            qrLauncher.launch(opts)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Scan QR")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val clip = clipboard.getText()?.text.orEmpty()
+                            val parsed = com.example.servermonitor.data.repository.ServerConfigCodec.parseQrUri(clip)
+                            if (parsed != null) {
+                                baseUrl = parsed.first
+                                authToken = parsed.second
+                                useDemoMode = false
+                                qrStatus = "Imported URL & token from clipboard"
+                            } else {
+                                qrStatus = "Copy `servermonitor://connect?...` URI first"
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Paste QR URI")
+                    }
+                }
+                qrStatus?.let { msg ->
+                    Text(text = msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = {
@@ -384,7 +441,9 @@ fun ServerConfigSheet(
                                     name = editedName,
                                     baseUrl = normalizedUrl,
                                     fallbackUrl = fallbackUrl.trim().trimEnd('/'),
-                                    authToken = authToken.trim()
+                                    authToken = authToken.trim(),
+                                    wolMac = wolMac.trim(),
+                                    wolBroadcast = wolBroadcast.trim().ifBlank { "255.255.255.255" }
                                 )
                                 profiles.toMutableList().apply { set(idx, updated) }
                             } else {
@@ -411,7 +470,10 @@ fun ServerConfigSheet(
                                 sshUser = sshUser.trim(),
                                 sshPassword = sshPassword,
                                 sshPrivateKey = sshPrivateKey,
-                                sshPassphrase = sshPassphrase
+                                sshPassphrase = sshPassphrase,
+                                wolMac = wolMac.trim(),
+                                wolBroadcast = wolBroadcast.trim().ifBlank { "255.255.255.255" },
+                                biometricSafeMode = biometricSafeMode
                             )
                         )
                     },
@@ -420,6 +482,133 @@ fun ServerConfigSheet(
                 ) {
                     Text("Connect")
                 }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            Text(
+                text = "Wake-on-LAN & Security",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = wolMac,
+                    onValueChange = { wolMac = it },
+                    label = { Text("WoL MAC (optional)") },
+                    placeholder = { Text("AA:BB:CC:DD:EE:FF") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1.3f)
+                )
+                OutlinedTextField(
+                    value = wolBroadcast,
+                    onValueChange = { wolBroadcast = it },
+                    label = { Text("Broadcast") },
+                    placeholder = { Text("255.255.255.255") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Biometric Lock for Safe Mode", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Require fingerprint/PIN before Remove, Restore, or Cleanup",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = biometricSafeMode,
+                    onCheckedChange = { biometricSafeMode = it }
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val exported = com.example.servermonitor.data.repository.ServerConfigCodec.exportJson(
+                            currentConfig.copy(
+                                baseUrl = normalizedUrl,
+                                fallbackUrl = fallbackUrl.trim(),
+                                authToken = authToken.trim(),
+                                profiles = profiles,
+                                wolMac = wolMac.trim(),
+                                wolBroadcast = wolBroadcast.trim(),
+                                biometricSafeMode = biometricSafeMode
+                            )
+                        )
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(exported))
+                        qrStatus = "Profiles & settings copied as JSON"
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Export JSON")
+                }
+                OutlinedButton(
+                    onClick = {
+                        importText = clipboard.getText()?.text.orEmpty()
+                        showImportDialog = true
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Import JSON")
+                }
+            }
+
+            if (showImportDialog) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showImportDialog = false },
+                    title = { Text("Import Profiles JSON") },
+                    text = {
+                        OutlinedTextField(
+                            value = importText,
+                            onValueChange = { importText = it },
+                            label = { Text("Paste exported JSON") },
+                            minLines = 4,
+                            maxLines = 8,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            runCatching {
+                                val imported = com.example.servermonitor.data.repository.ServerConfigCodec.importJson(
+                                    importText,
+                                    currentConfig
+                                )
+                                baseUrl = imported.baseUrl
+                                fallbackUrl = imported.fallbackUrl
+                                authToken = imported.authToken
+                                useDemoMode = imported.useDemoMode
+                                profiles = imported.profiles
+                                activeProfileId = imported.activeProfileId
+                                connectionMode = imported.connectionMode
+                                sshHost = imported.sshHost
+                                sshPort = imported.sshPort.toString()
+                                sshUser = imported.sshUser
+                                wolMac = imported.wolMac
+                                wolBroadcast = imported.wolBroadcast
+                                biometricSafeMode = imported.biometricSafeMode
+                                qrStatus = "Imported ${imported.profiles.size} profile(s)"
+                            }.onFailure { err ->
+                                qrStatus = "Import failed: ${err.message}"
+                            }
+                            showImportDialog = false
+                        }) {
+                            Text("Import")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showImportDialog = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                )
             }
 
             if (com.example.servermonitor.BuildConfig.ENABLE_SELF_UPDATE) {

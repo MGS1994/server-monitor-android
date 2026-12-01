@@ -98,7 +98,13 @@ data class ServerMonitorUiState(
     val backgroundIntervalMinutes: Long = 15L,
     val incidents: List<com.example.servermonitor.data.local.IncidentEntity> = emptyList(),
     val pendingDangerousAction: DangerousActionPreview? = null,
-    val pendingSshHostKeyChange: com.example.servermonitor.data.repository.SshHostKeyMismatchException? = null
+    val pendingSshHostKeyChange: com.example.servermonitor.data.repository.SshHostKeyMismatchException? = null,
+    val smartDrives: List<com.example.servermonitor.data.model.SmartDriveInfo> = emptyList(),
+    val systemdUnits: List<com.example.servermonitor.data.model.SystemdUnitInfo> = emptyList(),
+    val quickHostOutput: String? = null,
+    val isRunningQuickHostCmd: Boolean = false,
+    val stackBusyProjects: Set<String> = emptySet(),
+    val isWakingServer: Boolean = false
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -688,12 +694,18 @@ class ServerMonitorViewModel(
             _uiState.update { it.copy(isLoadingHostTools = true) }
             val procsDeferred = async { repository.fetchHostProcesses() }
             val toolsDeferred = async { repository.fetchHostTools() }
+            val smartDeferred = async { repository.fetchSmartDrives() }
+            val systemdDeferred = async { repository.fetchSystemdUnits() }
             val procs = procsDeferred.await().getOrDefault(_uiState.value.hostProcesses)
             val tools = toolsDeferred.await().getOrNull() ?: _uiState.value.hostToolsInfo
+            val smart = smartDeferred.await().getOrDefault(_uiState.value.smartDrives)
+            val systemd = systemdDeferred.await().getOrDefault(_uiState.value.systemdUnits)
             _uiState.update {
                 it.copy(
                     hostProcesses = procs,
                     hostToolsInfo = tools,
+                    smartDrives = smart,
+                    systemdUnits = systemd,
                     isLoadingHostTools = false
                 )
             }
@@ -848,7 +860,12 @@ class ServerMonitorViewModel(
         val serviceId = _uiState.value.logsServiceId ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingLogs = true) }
-            repository.fetchServiceLogs(serviceId, tail = 200)
+            val result = if (serviceId.startsWith("systemd:")) {
+                repository.fetchSystemdLogs(serviceId.removePrefix("systemd:"), tail = 150)
+            } else {
+                repository.fetchServiceLogs(serviceId, tail = 200)
+            }
+            result
                 .onSuccess { lines ->
                     _uiState.update { it.copy(fullLogs = lines, isLoadingLogs = false) }
                 }
@@ -1241,6 +1258,118 @@ class ServerMonitorViewModel(
             is DangerousActionPreview.DeleteDockerVolume -> deleteDockerVolume(action.volumeName)
             is DangerousActionPreview.DeleteDockerNetwork -> deleteDockerNetwork(action.networkId)
             is DangerousActionPreview.RestoreServiceBackup -> restoreServiceBackup(action.serviceId)
+        }
+    }
+
+    fun wakeServer() {
+        val mac = currentConfig.wolMac.trim()
+        if (mac.isBlank()) {
+            _uiState.update { it.copy(snackbarMessage = "Set a WoL MAC address in Server Settings first") }
+            return
+        }
+        if (_uiState.value.isWakingServer) return
+        _uiState.update { it.copy(isWakingServer = true) }
+        viewModelScope.launch {
+            com.example.servermonitor.data.repository.WakeOnLanHelper
+                .sendMagicPacket(mac, currentConfig.wolBroadcast)
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(isWakingServer = false, snackbarMessage = "$msg. Waiting for boot...") }
+                    delay(4_000L)
+                    refresh()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isWakingServer = false, snackbarMessage = err.message ?: "Wake-on-LAN failed") }
+                }
+        }
+    }
+
+    fun controlComposeStack(project: String, action: String) {
+        if (project in _uiState.value.stackBusyProjects) return
+        _uiState.update { it.copy(stackBusyProjects = it.stackBusyProjects + project) }
+        viewModelScope.launch {
+            repository.controlComposeStack(project, action)
+                .onSuccess { msg ->
+                    _uiState.update {
+                        it.copy(
+                            stackBusyProjects = it.stackBusyProjects - project,
+                            snackbarMessage = msg
+                        )
+                    }
+                    refresh()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            stackBusyProjects = it.stackBusyProjects - project,
+                            snackbarMessage = err.message ?: "Stack $action failed"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun controlSystemdUnit(unit: String, action: String) {
+        viewModelScope.launch {
+            repository.controlSystemdUnit(unit, action)
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(snackbarMessage = msg) }
+                    refreshHostTools()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Systemd $action failed") }
+                }
+        }
+    }
+
+    fun openSystemdLogs(unit: String) {
+        _uiState.update { it.copy(logsServiceId = "systemd:$unit", fullLogs = emptyList(), isLoadingLogs = true) }
+        viewModelScope.launch {
+            repository.fetchSystemdLogs(unit, tail = 150)
+                .onSuccess { lines ->
+                    _uiState.update { it.copy(fullLogs = lines, isLoadingLogs = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoadingLogs = false, snackbarMessage = err.message ?: "Failed to load journal") }
+                }
+        }
+    }
+
+    fun runQuickHostCommand(command: String) {
+        if (_uiState.value.isRunningQuickHostCmd) return
+        _uiState.update { it.copy(isRunningQuickHostCmd = true, quickHostOutput = null) }
+        viewModelScope.launch {
+            repository.runHostQuickCommand(command)
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            isRunningQuickHostCmd = false,
+                            quickHostOutput = "[exit ${res.exitCode}]\n${res.output}"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isRunningQuickHostCmd = false,
+                            quickHostOutput = "Error: ${err.message ?: "command failed"}"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun clearQuickHostOutput() {
+        _uiState.update { it.copy(quickHostOutput = null) }
+    }
+
+    fun exportProfilesJson(): String = com.example.servermonitor.data.repository.ServerConfigCodec.exportJson(currentConfig)
+
+    fun importProfilesJson(rawJson: String) {
+        runCatching {
+            val imported = com.example.servermonitor.data.repository.ServerConfigCodec.importJson(rawJson, currentConfig)
+            saveServerConfig(imported)
+        }.onFailure { err ->
+            _uiState.update { it.copy(snackbarMessage = "Import failed: ${err.message}") }
         }
     }
 

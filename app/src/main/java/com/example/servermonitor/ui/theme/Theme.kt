@@ -47,23 +47,26 @@ private val DarkColorScheme = darkColorScheme(
     error = Color(0xFFF87171),
     errorContainer = Color(0xFF5C1518),
     onErrorContainer = Color(0xFFFEE2E2),
-    background = Color(0xFF0B0F17),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF0B0F17),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceContainerLow = Color(0xFF131B29),
-    surfaceContainer = Color(0xFF162032),
-    surfaceContainerHigh = Color(0xFF1E293B),
-    surfaceVariant = Color(0xFF1E293B),
+    background = Color(0xFF07090F),
+    onBackground = Color(0xFFF8FAFC),
+    surface = Color(0xFF07090F),
+    onSurface = Color(0xFFF8FAFC),
+    surfaceContainerLow = Color(0xFF0F131E),
+    surfaceContainer = Color(0xFF121726),
+    surfaceContainerHigh = Color(0xFF181F31),
+    surfaceVariant = Color(0xFF1A2236),
     onSurfaceVariant = Color(0xFF94A3B8),
-    outlineVariant = Color(0xFF283548)
+    outlineVariant = Color(0xFF232C40)
 )
 
 object StatusColors {
-    val running = Color(0xFF22C55E)
-    val paused = Color(0xFFF59E0B)
-    val stopped = Color(0xFFEF4444)
+    val running = Color(0xFF34D399)
+    val paused = Color(0xFFFBBF24)
+    val stopped = Color(0xFFF87171)
     val updating = Color(0xFF38BDF8)
+    val frostedBorder = Color.White.copy(alpha = 0.08f)
+    val frostedCardBg = Color(0xFF121726).copy(alpha = 0.88f)
+    val memoryPurple = Color(0xFF818CF8)
 }
 
 @Composable

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -271,31 +272,63 @@ fun ServerDashboardScreen(
             )
         },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedNavTab == 0,
-                    onClick = { selectedNavTab = 0 },
-                    icon = { Icon(Icons.Default.Home, contentDescription = "Overview") },
-                    label = { Text("Overview") }
-                )
-                NavigationBarItem(
-                    selected = selectedNavTab == 1,
-                    onClick = { selectedNavTab = 1 },
-                    icon = { Icon(Icons.Default.List, contentDescription = "Services") },
-                    label = { Text("Services") }
-                )
-                NavigationBarItem(
-                    selected = selectedNavTab == 2,
-                    onClick = { selectedNavTab = 2 },
-                    icon = { Icon(Icons.Default.Build, contentDescription = "Docker") },
-                    label = { Text("Docker") }
-                )
-                NavigationBarItem(
-                    selected = selectedNavTab == 3,
-                    onClick = { selectedNavTab = 3 },
-                    icon = { Icon(Icons.Default.Info, contentDescription = "Host") },
-                    label = { Text("Host") }
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                    shape = RoundedCornerShape(28.dp),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                    ),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val navItems = listOf(
+                            Triple(0, "Overview", Icons.Default.Home),
+                            Triple(1, "Services", Icons.Default.List),
+                            Triple(2, "Docker", Icons.Default.Build),
+                            Triple(3, "Host", Icons.Default.Info)
+                        )
+                        navItems.forEach { (idx, label, icon) ->
+                            val selected = selectedNavTab == idx
+                            val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            Surface(
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent,
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { selectedNavTab = idx }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = tint
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
@@ -345,6 +378,14 @@ fun ServerDashboardScreen(
                             }
                             OutlinedButton(onClick = { viewModel.refresh() }) {
                                 Text("Retry")
+                            }
+                            if (uiState.serverConfig.wolMac.isNotBlank()) {
+                                FilledTonalButton(
+                                    enabled = !uiState.isWakingServer,
+                                    onClick = viewModel::wakeServer
+                                ) {
+                                    Text(if (uiState.isWakingServer) "Waking..." else "Wake (WoL)")
+                                }
                             }
                         }
                     }
@@ -788,30 +829,59 @@ fun ServerDashboardScreen(
                             grouped.forEach { (stackName, stackServices) ->
                                 val isCollapsed = collapsedStacks[stackName] == true
                                 item(key = "stack_header_$stackName", contentType = "stack_header") {
+                                    val stackBusy = stackName in uiState.stackBusyProjects
                                     Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        tonalElevation = 2.dp,
+                                        color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                                        ),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable { collapsedStacks[stackName] = !isCollapsed }
                                     ) {
-                                        Row(
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Text(
-                                                text = "Stack: $stackName",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = "${stackServices.count { it.status == ServiceStatus.RUNNING }}/${stackServices.size} running ${if (isCollapsed) "▸" else "▾"}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Stack: $stackName",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "${stackServices.count { it.status == ServiceStatus.RUNNING }}/${stackServices.size} running ${if (isCollapsed) "▸" else "▾"}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            if (stackName != "Standalone" && !readOnly && uiState.serverConfig.connectionMode == ConnectionMode.AGENT) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    listOf("start" to "Start", "restart" to "Restart", "stop" to "Stop", "update" to "Update Stack").forEach { (act, lbl) ->
+                                                        OutlinedButton(
+                                                            enabled = !stackBusy,
+                                                            onClick = { viewModel.controlComposeStack(stackName, act) },
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                            modifier = Modifier.height(30.dp)
+                                                        ) {
+                                                            Text(if (stackBusy) "..." else lbl, style = MaterialTheme.typography.labelSmall)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -929,7 +999,15 @@ fun ServerDashboardScreen(
                                 processes = uiState.hostProcesses,
                                 toolsInfo = uiState.hostToolsInfo,
                                 isLoading = uiState.isLoadingHostTools,
-                                onRefresh = viewModel::refreshHostTools
+                                onRefresh = viewModel::refreshHostTools,
+                                smartDrives = uiState.smartDrives,
+                                systemdUnits = uiState.systemdUnits,
+                                quickOutput = uiState.quickHostOutput,
+                                isRunningQuickCmd = uiState.isRunningQuickHostCmd,
+                                readOnly = readOnly,
+                                onControlSystemd = viewModel::controlSystemdUnit,
+                                onViewSystemdLogs = viewModel::openSystemdLogs,
+                                onRunQuickCommand = viewModel::runQuickHostCommand
                             )
                         }
                     }
@@ -1018,12 +1096,25 @@ fun ServerDashboardScreen(
     }
 
     if (uiState.showDiskCleanupDialog) {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
         DiskCleanupDialog(
             preview = uiState.diskCleanupPreview,
             isLoading = uiState.isLoadingDiskCleanup,
             isExecuting = uiState.isExecutingDiskCleanup,
             onDismiss = viewModel::dismissDiskCleanup,
-            onExecute = viewModel::executeDiskCleanup
+            onExecute = { itemIds ->
+                if (uiState.serverConfig.biometricSafeMode) {
+                    com.example.servermonitor.ui.BiometricHelper.authenticate(
+                        context = ctx,
+                        title = "Confirm Disk Cleanup",
+                        subtitle = "Authenticate to remove selected items",
+                        onSuccess = { viewModel.executeDiskCleanup(itemIds) },
+                        onError = { /* cancelled */ }
+                    )
+                } else {
+                    viewModel.executeDiskCleanup(itemIds)
+                }
+            }
         )
     }
 
@@ -1100,8 +1191,21 @@ fun ServerDashboardScreen(
             title = { Text(title) },
             text = { Text(body) },
             confirmButton = {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
                 Button(
-                    onClick = viewModel::confirmDangerousAction,
+                    onClick = {
+                        if (uiState.serverConfig.biometricSafeMode) {
+                            com.example.servermonitor.ui.BiometricHelper.authenticate(
+                                context = ctx,
+                                title = title,
+                                subtitle = "Authenticate to execute destructive action",
+                                onSuccess = viewModel::confirmDangerousAction,
+                                onError = { /* cancelled */ }
+                            )
+                        } else {
+                            viewModel::confirmDangerousAction.invoke()
+                        }
+                    },
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error
                     )

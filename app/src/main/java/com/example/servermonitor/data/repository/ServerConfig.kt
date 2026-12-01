@@ -26,7 +26,9 @@ data class ServerProfile(
     val name: String,
     val baseUrl: String,
     val authToken: String = "",
-    val fallbackUrl: String = ""
+    val fallbackUrl: String = "",
+    val wolMac: String = "",
+    val wolBroadcast: String = "255.255.255.255"
 )
 
 data class ServerConfig(
@@ -46,7 +48,10 @@ data class ServerConfig(
     val sshUser: String = "mgs",
     val sshPassword: String = "",
     val sshPrivateKey: String = "",
-    val sshPassphrase: String = ""
+    val sshPassphrase: String = "",
+    val wolMac: String = "",
+    val wolBroadcast: String = "255.255.255.255",
+    val biometricSafeMode: Boolean = false
 ) {
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
@@ -114,7 +119,9 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
                                 name = obj.optString("name", "Server"),
                                 baseUrl = obj.optString("baseUrl", ""),
                                 authToken = obj.optString("authToken", ""),
-                                fallbackUrl = obj.optString("fallbackUrl", "")
+                                fallbackUrl = obj.optString("fallbackUrl", ""),
+                                wolMac = obj.optString("wolMac", ""),
+                                wolBroadcast = obj.optString("wolBroadcast", "255.255.255.255")
                             )
                         )
                     }
@@ -165,7 +172,10 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             sshUser = source.getString(KEY_SSH_USER, "mgs") ?: "mgs",
             sshPassword = source.getString(KEY_SSH_PASSWORD, "") ?: "",
             sshPrivateKey = source.getString(KEY_SSH_PRIVATE_KEY, "") ?: "",
-            sshPassphrase = source.getString(KEY_SSH_PASSPHRASE, "") ?: ""
+            sshPassphrase = source.getString(KEY_SSH_PASSPHRASE, "") ?: "",
+            wolMac = source.getString(KEY_WOL_MAC, "") ?: "",
+            wolBroadcast = source.getString(KEY_WOL_BROADCAST, "255.255.255.255") ?: "255.255.255.255",
+            biometricSafeMode = source.getBoolean(KEY_BIOMETRIC_SAFE_MODE, false)
         )
     }
 
@@ -179,6 +189,8 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
                         put("baseUrl", p.baseUrl.trim().trimEnd('/'))
                         put("authToken", p.authToken.trim())
                         put("fallbackUrl", p.fallbackUrl.trim().trimEnd('/'))
+                        put("wolMac", p.wolMac.trim())
+                        put("wolBroadcast", p.wolBroadcast.trim().ifBlank { "255.255.255.255" })
                     }
                 )
             }
@@ -201,6 +213,9 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             .putString(KEY_SSH_PASSWORD, config.sshPassword)
             .putString(KEY_SSH_PRIVATE_KEY, config.sshPrivateKey)
             .putString(KEY_SSH_PASSPHRASE, config.sshPassphrase)
+            .putString(KEY_WOL_MAC, config.wolMac.trim())
+            .putString(KEY_WOL_BROADCAST, config.wolBroadcast.trim().ifBlank { "255.255.255.255" })
+            .putBoolean(KEY_BIOMETRIC_SAFE_MODE, config.biometricSafeMode)
             .apply()
     }
 
@@ -224,5 +239,109 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
         const val KEY_SSH_PASSWORD = "ssh_password"
         const val KEY_SSH_PRIVATE_KEY = "ssh_private_key"
         const val KEY_SSH_PASSPHRASE = "ssh_passphrase"
+        const val KEY_WOL_MAC = "wol_mac"
+        const val KEY_WOL_BROADCAST = "wol_broadcast"
+        const val KEY_BIOMETRIC_SAFE_MODE = "biometric_safe_mode"
+    }
+}
+
+object ServerConfigCodec {
+    fun exportJson(config: ServerConfig): String {
+        val profilesArr = JSONArray().apply {
+            config.profiles.forEach { p ->
+                put(
+                    JSONObject().apply {
+                        put("id", p.id)
+                        put("name", p.name)
+                        put("baseUrl", p.baseUrl)
+                        put("authToken", p.authToken)
+                        put("fallbackUrl", p.fallbackUrl)
+                        put("wolMac", p.wolMac)
+                        put("wolBroadcast", p.wolBroadcast)
+                    }
+                )
+            }
+        }
+        return JSONObject().apply {
+            put("version", 1)
+            put("baseUrl", config.normalizedBaseUrl)
+            put("fallbackUrl", config.normalizedFallbackUrl)
+            put("authToken", config.authToken)
+            put("useDemoMode", config.useDemoMode)
+            put("profiles", profilesArr)
+            put("activeProfileId", config.activeProfileId)
+            put("pinnedServiceIds", JSONArray(config.pinnedServiceIds))
+            put("connectionMode", config.connectionMode.name)
+            put("sshHost", config.sshHost)
+            put("sshPort", config.sshPort)
+            put("sshUser", config.sshUser)
+            put("wolMac", config.wolMac)
+            put("wolBroadcast", config.wolBroadcast)
+            put("biometricSafeMode", config.biometricSafeMode)
+        }.toString(2)
+    }
+
+    fun importJson(rawJson: String, fallback: ServerConfig): ServerConfig {
+        val root = JSONObject(rawJson)
+        val arr = root.optJSONArray("profiles") ?: JSONArray()
+        val profiles = buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                add(
+                    ServerProfile(
+                        id = obj.optString("id", UUID.randomUUID().toString()),
+                        name = obj.optString("name", "Server"),
+                        baseUrl = obj.optString("baseUrl", ""),
+                        authToken = obj.optString("authToken", ""),
+                        fallbackUrl = obj.optString("fallbackUrl", ""),
+                        wolMac = obj.optString("wolMac", ""),
+                        wolBroadcast = obj.optString("wolBroadcast", "255.255.255.255")
+                    )
+                )
+            }
+        }
+        val pinnedArr = root.optJSONArray("pinnedServiceIds") ?: JSONArray()
+        val pinned = buildList {
+            for (i in 0 until pinnedArr.length()) {
+                val s = pinnedArr.optString(i, "").trim()
+                if (s.isNotEmpty()) add(s)
+            }
+        }
+        val mode = runCatching {
+            ConnectionMode.valueOf(root.optString("connectionMode", fallback.connectionMode.name))
+        }.getOrDefault(fallback.connectionMode)
+        return fallback.copy(
+            baseUrl = root.optString("baseUrl", fallback.baseUrl),
+            fallbackUrl = root.optString("fallbackUrl", fallback.fallbackUrl),
+            authToken = root.optString("authToken", fallback.authToken),
+            useDemoMode = root.optBoolean("useDemoMode", false),
+            profiles = profiles.ifEmpty { fallback.profiles },
+            activeProfileId = root.optString("activeProfileId", "").takeIf { it.isNotBlank() } ?: profiles.firstOrNull()?.id,
+            pinnedServiceIds = pinned.ifEmpty { fallback.pinnedServiceIds },
+            connectionMode = mode,
+            sshHost = root.optString("sshHost", fallback.sshHost),
+            sshPort = root.optInt("sshPort", fallback.sshPort),
+            sshUser = root.optString("sshUser", fallback.sshUser),
+            wolMac = root.optString("wolMac", fallback.wolMac),
+            wolBroadcast = root.optString("wolBroadcast", fallback.wolBroadcast),
+            biometricSafeMode = root.optBoolean("biometricSafeMode", fallback.biometricSafeMode)
+        )
+    }
+
+    fun parseQrUri(raw: String): Pair<String, String>? {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("servermonitor://", ignoreCase = true)) {
+            val uri = android.net.Uri.parse(trimmed)
+            val url = uri.getQueryParameter("url")?.trim().orEmpty()
+            val token = uri.getQueryParameter("token")?.trim().orEmpty()
+            if (url.isNotBlank()) return url to token
+        }
+        if (trimmed.startsWith("{")) {
+            val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+            val url = obj?.optString("url", "")?.trim().orEmpty()
+            val token = obj?.optString("token", "")?.trim().orEmpty()
+            if (url.isNotBlank()) return url to token
+        }
+        return null
     }
 }

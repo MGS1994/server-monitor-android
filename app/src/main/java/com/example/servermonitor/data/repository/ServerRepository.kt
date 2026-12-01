@@ -52,6 +52,18 @@ interface ServerRepository {
         Result.failure(UnsupportedOperationException("Disk cleanup not supported"))
     suspend fun checkDockerUpdates(): Result<String> =
         Result.failure(UnsupportedOperationException("Image update check not supported"))
+    suspend fun controlComposeStack(project: String, action: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Stack control not supported"))
+    suspend fun fetchSmartDrives(): Result<List<com.example.servermonitor.data.model.SmartDriveInfo>> =
+        Result.success(emptyList())
+    suspend fun fetchSystemdUnits(): Result<List<com.example.servermonitor.data.model.SystemdUnitInfo>> =
+        Result.success(emptyList())
+    suspend fun controlSystemdUnit(unit: String, action: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Systemd control not supported"))
+    suspend fun fetchSystemdLogs(unit: String, tail: Int = 100): Result<List<String>> =
+        Result.failure(UnsupportedOperationException("Systemd logs not supported"))
+    suspend fun runHostQuickCommand(command: String): Result<com.example.servermonitor.data.model.ExecResult> =
+        Result.failure(UnsupportedOperationException("Host quick command not supported"))
     suspend fun fetchHostProcesses(): Result<List<HostProcess>>
     suspend fun fetchHostTools(): Result<HostToolsInfo>
     suspend fun inspectService(serviceId: String): Result<ContainerInspectInfo>

@@ -50,12 +50,15 @@ Read the full **[Privacy Policy](PRIVACY_POLICY.md)**. Before installing, here i
 
 ## Features
 
-- **Homelab Dark Bento UI & 4-Tab Navigation**: OLED-friendly Midnight Slate theme with tabular numerals (`tnum`), circular CPU/Memory arc gauges, expandable multi-drive storage, and dedicated **Overview**, **Services**, **Docker**, and **Host** tabs, plus a 1-tap top-bar **Server Switcher** pill.
+- **iOS-Inspired Obsidian Bento UI & 4-Tab Floating Navigation**: Deep `#07090F` obsidian theme with frosted glass cards (`1dp` hairline borders), glowing Activity-ring CPU/Memory gauges, expandable multi-drive storage, a floating frosted pill bottom bar (**Overview**, **Services**, **Docker**, **Host**), and a 1-tap top-bar **Server Switcher** pill.
 - **Real-Time Updates (SSE) & Configurable Refresh**: Streams live host metrics and container states over Server-Sent Events (`GET /api/events`), or poll at a configurable interval (`2s`, `5s`, `10s`, `30s`, `1m`) in **Settings → Refresh Interval**.
 - **Agentless SSH Mode with Connection Pooling & TOFU Verification**: Connect directly to your Linux/Docker host over SSH (`host`, `user`, `port`, password or Ed25519/RSA private key + passphrase) without installing `server_agent.py`. Reuses a persistent pooled SSH session to avoid repeated handshake CPU spikes, verifies host keys via **Trust-On-First-Use (TOFU)** in `EncryptedSharedPreferences`, and caches metrics in Room for `1h`/`24h`/`7d` charts.
 - **Background Health & OOM Alerts (`WorkManager`) + Mute & Test Mode**: Optional 15- or 30-minute background checks (including opt-in lightweight SSH checks) notify you on **High CPU (≥ 90%)**, **High RAM (≥ 90%)**, **Disk (≥ 85%)**, **OOM-kills (`ExitCode 137`)**, or **unhealthy/stopped** containers, with a **1h / 4h / 24h Mute** toggle and **Test Alert** button.
 - **Incident Timeline & Root-Cause Capture**: Automatically saves an Incident Record in Room whenever an alert fires (timestamp, service, exit code/OOM flag, host CPU/RAM/Disk, and recent log lines) so you can inspect crashes even after auto-restart.
-- **Safe Mode Previews & Backup Integrity Verification**: Automatically verifies `/config` backups with `tar -tzf` (`Verified • N entries`), and shows clear confirmation previews before **Disk Cleanup** (including selectable backup files), **Cascade Restarts**, **Remove Container**, **Delete Image/Volume/Network**, and **Restore Backup**.
+- **Safe Mode Previews, Biometric Lock & Backup Integrity Verification**: Automatically verifies `/config` backups with `tar -tzf` (`Verified • N entries`), and shows clear confirmation previews (with optional **Biometric / PIN lock**) before **Disk Cleanup** (including selectable backup files), **Cascade Restarts**, **Remove Container**, **Delete Image/Volume/Network**, and **Restore Backup**.
+- **Whole-Stack Compose Actions & OOM Risk Warnings**: Start, Stop, Restart, or Update an entire Compose stack in 1 tap from its stack header, and spot containers exceeding `85%` of their memory limit with an **OOM RISK** badge before `ExitCode 137` strikes.
+- **Wake-on-LAN (WoL), QR Onboarding & Profile Export/Import**: Wake sleeping servers from the offline card (`Wake (WoL)`) or via an always-on agent relay, scan `server_agent.py --qr` to auto-fill URL & token, and export/import profiles as JSON.
+- **S.M.A.R.T. Drive Health, Systemd Services & 1-Tap Host Quick Actions**: Inspect physical drive health/temps (`smartctl`), manage host `systemd` units + `journalctl` logs, and run preset or custom host commands from the **Host** tab.
 - **Live, 1h, 24h & 7d Metrics History**: `server_agent.py` records 1 sample/minute in SQLite (`metrics_history.db`, 7-day retention) and the Android app caches history in **Room** with **Live / 1h / 24h / 7d** sparkline charts.
 - **Pin / Favorite & Sort Services**: Star/pin favorite containers (`jellyfin`, `sonarr`, etc.) to the top with `↑` / `↓` custom ordering, and sort by **Pinned**, **Name A–Z**, **Running**, **CPU ↓**, or **Memory ↓**.
 - **1-Tap Inline Service Controls**: Compact `30dp` action pills (**Pause**, **Stop**, **Start**, **Restart**, **Update**) right on every service card, plus **Remove Container (`docker rm`)** in the detail sheet:
@@ -110,7 +113,7 @@ sudo systemctl daemon-reload 2>/dev/null || true
 ## 2. Android App Installation
 
 ### Option A: Install Pre-built APK (or use In-App Updater / Obtainium)
-1. Download `server-monitor-v2.4.0.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
+1. Download `server-monitor-v2.5.0.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
 2. Open it in your phone's **Files** app and allow **Install unknown apps** if prompted.
    - *Upgrading from `v2.1.0` or earlier:* Starting with `v2.2.0`, APKs are signed with a permanent release keystore instead of a debug key, so please **uninstall the older debug build once** before installing `v2.2.0` (all future updates from `v2.2.0+` will install in-place).
    - *Note on Google Play Protect:* Because GitHub APKs are sideloaded outside the Play Store, Android may still show *"Unrecognized developer"*. Tap **More details → Install anyway** (or build directly from source below).
@@ -158,6 +161,13 @@ The APK will be generated at:
 | `GET` | `/api/disk-cleanup/preview` | Inspect cleanable Docker, journal & backup items (in-use vs unused) |
 | `GET` | `/api/host/processes` | Top 15 host processes by CPU |
 | `GET` | `/api/host/tools` | `df -h`, memory/swap, and `tailscale status` |
+| `GET` | `/api/host/smart` | S.M.A.R.T. drive health & temperatures (`smartctl`) |
+| `GET` | `/api/systemd` | List configured host `systemd` units & states |
+| `GET` | `/api/systemd/{unit}/logs` | Fetch `journalctl` logs for a `systemd` unit |
+| `POST` | `/api/host/wake` | Send a Wake-on-LAN UDP magic packet on LAN |
+| `POST` | `/api/host/quick-command` | Run a quick host command |
+| `POST` | `/api/systemd/{unit}/{action}` | `start`, `stop`, or `restart` a host `systemd` unit |
+| `POST` | `/api/stacks/{project}/{action}` | `start`, `stop`, `restart`, or `update` a Compose stack |
 | `POST` | `/api/services/{id}/start` | Start or unpause container |
 | `POST` | `/api/services/{id}/pause` | Pause container |
 | `POST` | `/api/services/{id}/stop` | Stop container |

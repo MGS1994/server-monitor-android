@@ -78,6 +78,7 @@ data class ServiceInfo(
     val pid: Int?,
     val cpuPercent: Float,
     val memoryMb: Int,
+    val memoryLimitMb: Int = 0,
     val netInMbps: Float = 0f,
     val netOutMbps: Float = 0f,
     val netSummary: String = "",
@@ -111,6 +112,31 @@ data class DiskCleanupPreview(
     val items: List<DiskCleanupItem> = emptyList(),
     val totalReclaimableBytes: Long = 0L,
     val totalReclaimableFormatted: String = "0 B"
+)
+
+@Immutable
+data class SmartDriveInfo(
+    val device: String,
+    val model: String,
+    val size: String,
+    val health: String,
+    val tempC: Float? = null,
+    val powerOnHours: Int? = null
+)
+
+@Immutable
+data class SystemdUnitInfo(
+    val unit: String,
+    val activeState: String,
+    val subState: String,
+    val description: String
+)
+
+@Immutable
+data class QuickHostCommand(
+    val id: String,
+    val label: String,
+    val command: String
 )
 
 data class ServerSnapshot(

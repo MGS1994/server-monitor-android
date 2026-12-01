@@ -426,4 +426,17 @@ class ServerMonitorViewModelTest {
         assertTrue("svc_qbittorrent" in keys)
         assertTrue("unhealthy_qbittorrent" in keys)
     }
+
+    @Test
+    fun wolValidation_rejectsInvalidMacAddress() = runTest {
+        val bad = com.example.servermonitor.data.repository.WakeOnLanHelper.sendMagicPacket("invalid-mac")
+        assertTrue(bad.isFailure)
+        val cfg = ServerConfig(
+            baseUrl = "http://192.168.1.7:8085",
+            wolMac = "AA:BB:CC:DD:EE:FF",
+            biometricSafeMode = true
+        )
+        assertEquals("AA:BB:CC:DD:EE:FF", cfg.wolMac)
+        assertTrue(cfg.biometricSafeMode)
+    }
 }

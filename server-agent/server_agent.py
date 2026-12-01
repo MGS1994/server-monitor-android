@@ -27,7 +27,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.4.0"
+AGENT_VERSION = "2.5.0"
 HOST = os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -344,7 +344,9 @@ def get_stats_map():
         if len(parts) >= 3:
             name = parts[0].strip()
             cpu = float(parts[1].replace("%", "").strip() or 0.0)
-            mem_mb = parse_mem_mb(parts[2])
+            mem_raw = parts[2]
+            mem_mb = parse_mem_mb(mem_raw)
+            mem_limit_mb = parse_mem_mb(mem_raw.split("/", 1)[1]) if "/" in mem_raw else 0
             net_raw = parts[3].strip() if len(parts) > 3 else ""
             net_in_mbps, net_out_mbps = 0.0, 0.0
             net_summary = ""
@@ -360,7 +362,7 @@ def get_stats_map():
                     if dt > 0.1:
                         net_in_mbps = round((max(0, rx_b - prev[1]) * 8.0) / (dt * 1_000_000.0), 2)
                         net_out_mbps = round((max(0, tx_b - prev[2]) * 8.0) / (dt * 1_000_000.0), 2)
-            stats[name] = (cpu, mem_mb, net_in_mbps, net_out_mbps, net_summary)
+            stats[name] = (cpu, mem_mb, mem_limit_mb, net_in_mbps, net_out_mbps, net_summary)
     return stats
 
 
@@ -571,7 +573,7 @@ def get_services(include_logs=True):
         tag = image.split(":")[-1] if ":" in image else "latest"
         current_ver, local_img_id, oom_killed, exit_code, compose_project, network_parent, depends_on = get_container_version_and_digest(name, tag)
         available_update = check_image_update(image, tag, local_img_id)
-        cpu, mem_mb, net_in_mbps, net_out_mbps, net_summary = stats_map.get(name, (0.0, 0, 0.0, 0.0, ""))
+        cpu, mem_mb, mem_limit_mb, net_in_mbps, net_out_mbps, net_summary = stats_map.get(name, (0.0, 0, 0, 0.0, 0.0, ""))
         health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", raw_status)
         health_note = health_match.group(1) if health_match else None
         mapped_status = map_status(raw_status)
@@ -595,6 +597,7 @@ def get_services(include_logs=True):
             "pid": None,
             "cpuPercent": cpu,
             "memoryMb": mem_mb,
+            "memoryLimitMb": mem_limit_mb,
             "netInMbps": net_in_mbps,
             "netOutMbps": net_out_mbps,
             "netSummary": net_summary,
@@ -1068,6 +1071,184 @@ def execute_disk_cleanup(item_ids):
     return results
 
 
+_DEFAULT_SYSTEMD_UNITS = [
+    "docker",
+    "tailscaled",
+    "ssh",
+    "smbd",
+    "nfs-server",
+    "cloudflared",
+    "wg-quick@wg0",
+    "casaos",
+]
+
+
+def send_wol_packet(mac_str, broadcast="255.255.255.255", port=9):
+    clean = re.sub(r"[^0-9a-fA-F]", "", mac_str or "")
+    if len(clean) != 12:
+        raise ValueError("Invalid MAC address (expected 12 hex characters)")
+    mac_bytes = bytes.fromhex(clean)
+    packet = b"\xff" * 6 + mac_bytes * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.sendto(packet, (broadcast or "255.255.255.255", int(port or 9)))
+
+
+def get_smart_health():
+    rc, out, _ = run_cmd(["lsblk", "-dn", "-o", "NAME,TYPE,MODEL,SIZE"], timeout=5)
+    drives = []
+    if rc != 0 or not out:
+        return {"drives": [], "note": "lsblk unavailable"}
+    for line in out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 2 or parts[1] != "disk":
+            continue
+        dev_name = parts[0].strip()
+        model = parts[2].strip() if len(parts) > 2 else dev_name
+        size = parts[3].strip() if len(parts) > 3 else ""
+        dev_path = f"/dev/{dev_name}"
+        health = "UNKNOWN"
+        temp_c = None
+        power_hours = None
+        rc_s, s_out, _ = run_cmd(["smartctl", "-H", "-A", "-j", dev_path], timeout=6)
+        if rc_s not in (0, 4) or not s_out.strip().startswith("{"):
+            rc_s, s_out, _ = run_cmd(["sudo", "-n", "smartctl", "-H", "-A", "-j", dev_path], timeout=6)
+        if s_out.strip().startswith("{"):
+            try:
+                data = json.loads(s_out)
+                passed = data.get("smart_status", {}).get("passed")
+                if passed is True:
+                    health = "PASSED"
+                elif passed is False:
+                    health = "FAILED"
+                temp_val = data.get("temperature", {}).get("current")
+                if isinstance(temp_val, (int, float)):
+                    temp_c = float(temp_val)
+                poh = data.get("power_on_time", {}).get("hours")
+                if isinstance(poh, (int, float)):
+                    power_hours = int(poh)
+            except Exception:
+                pass
+        drives.append({
+            "device": dev_path,
+            "model": model,
+            "size": size,
+            "health": health,
+            "tempC": temp_c,
+            "powerOnHours": power_hours,
+        })
+    return {"drives": drives}
+
+
+def _configured_systemd_units():
+    env_units = os.environ.get("SYSTEMD_UNITS", "").strip()
+    if env_units:
+        return [u.strip() for u in env_units.split(",") if u.strip()]
+    return _DEFAULT_SYSTEMD_UNITS
+
+
+def get_systemd_services():
+    units = []
+    for unit in _configured_systemd_units():
+        if not re.match(r"^[a-zA-Z0-9@._-]+$", unit):
+            continue
+        rc_load, load_out, _ = run_cmd(["systemctl", "show", unit, "--property=LoadState,ActiveState,SubState,Description", "--value"], timeout=4)
+        if rc_load != 0:
+            continue
+        lines = load_out.splitlines()
+        load_state = lines[0].strip() if len(lines) > 0 else "not-found"
+        if load_state == "not-found":
+            continue
+        active_state = lines[1].strip() if len(lines) > 1 else "unknown"
+        sub_state = lines[2].strip() if len(lines) > 2 else ""
+        desc = lines[3].strip() if len(lines) > 3 else unit
+        units.append({
+            "unit": unit,
+            "activeState": active_state,
+            "subState": sub_state,
+            "description": desc,
+        })
+    return {"units": units}
+
+
+def get_systemd_logs(unit, tail=100):
+    if not re.match(r"^[a-zA-Z0-9@._-]+$", unit):
+        raise ValueError("Invalid systemd unit name")
+    rc, out, err = run_cmd(["journalctl", "-u", unit, "-n", str(tail), "--no-pager"], timeout=8)
+    if rc != 0:
+        rc, out, err = run_cmd(["sudo", "-n", "journalctl", "-u", unit, "-n", str(tail), "--no-pager"], timeout=8)
+    text = out or err or ""
+    return [l for l in text.splitlines() if l.strip()]
+
+
+def control_systemd_service(unit, action):
+    if not re.match(r"^[a-zA-Z0-9@._-]+$", unit):
+        raise ValueError("Invalid systemd unit name")
+    if action not in ("start", "stop", "restart"):
+        raise ValueError("Invalid systemd action")
+    rc, out, err = run_cmd(["systemctl", action, unit], timeout=20)
+    if rc != 0:
+        rc, out, err = run_cmd(["sudo", "-n", "systemctl", action, unit], timeout=20)
+    if rc != 0:
+        raise RuntimeError(err or out or f"systemctl {action} {unit} failed")
+    return f"{unit}: {action} OK"
+
+
+def control_compose_stack(project, action):
+    if not re.match(r"^[a-zA-Z0-9._-]+$", project):
+        raise ValueError("Invalid compose project name")
+    if action not in ("start", "stop", "restart", "update"):
+        raise ValueError("Invalid stack action")
+    rc, out, err = run_cmd(
+        ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Names}}"],
+        timeout=8,
+    )
+    if rc != 0:
+        raise RuntimeError(err or "Failed to list stack containers")
+    names = [n.strip() for n in out.splitlines() if n.strip()]
+    if not names:
+        raise LookupError(f"No containers found for stack {project}")
+    results = []
+    if action in ("start", "stop", "restart"):
+        rc_c, out_c, err_c = run_cmd(["docker", action] + names, timeout=60)
+        if rc_c != 0:
+            raise RuntimeError(err_c or f"Stack {action} failed")
+        results.append(f"Stack {project} ({len(names)} containers): {action} OK")
+    else:
+        for name in names:
+            compose_dir, _, _ = _find_compose_project(name)
+            if compose_dir:
+                rc_u, _, err_u = run_cmd(["docker", "compose", "pull"], cwd=compose_dir, timeout=180)
+                if rc_u == 0:
+                    rc_up, _, err_up = run_cmd(["docker", "compose", "up", "-d"], cwd=compose_dir, timeout=120)
+                    if rc_up == 0:
+                        results.append(f"Stack {project}: updated via docker compose")
+                        break
+                    raise RuntimeError(err_up or "docker compose up failed")
+                raise RuntimeError(err_u or "docker compose pull failed")
+        if not results:
+            results.append(f"Stack {project}: no writable compose file found; update containers individually")
+    return "\n".join(results)
+
+
+def print_qr_onboarding():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            lan_ip = s.getsockname()[0]
+    except Exception:
+        lan_ip = "127.0.0.1"
+    scheme = "https" if (TLS_CERT and TLS_KEY) else "http"
+    url = f"{scheme}://{lan_ip}:{PORT}"
+    uri = f"servermonitor://connect?url={url}&token={API_TOKEN}"
+    print(f"\nServer Monitor Onboarding URI:\n{uri}\n")
+    rc, qr_out, _ = run_cmd(["qrencode", "-t", "ANSIUTF8", uri], timeout=5)
+    if rc == 0 and qr_out:
+        print(qr_out)
+    else:
+        print("(Install `qrencode` to render an ASCII QR in terminal, or paste the URI above in Server Settings -> Import QR/URI)")
+
+
 def get_docker_resources():
     _, ps_img_out, _ = run_cmd(["docker", "ps", "-a", "--format", "{{.Image}}"], timeout=5)
     used_images = {line.strip() for line in ps_img_out.splitlines() if line.strip()}
@@ -1306,6 +1487,30 @@ class AgentHandler(BaseHTTPRequestHandler):
                 logger.exception("Failed to build disk cleanup preview")
                 return self._send_json(500, {"error": str(e)})
 
+        if path == "/api/host/smart":
+            try:
+                return self._send_json(200, get_smart_health())
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/systemd":
+            try:
+                return self._send_json(200, get_systemd_services())
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m_sys_logs = re.match(r"^/api/systemd/([^/]+)/logs$", path)
+        if m_sys_logs:
+            unit = m_sys_logs.group(1)
+            qs = parse_qs(parsed.query)
+            tail = min(300, max(10, int(qs.get("tail", ["100"])[0])))
+            try:
+                return self._send_json(200, {"logs": get_systemd_logs(unit, tail=tail)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
         m_backup_info = re.match(r"^/api/services/([^/]+)/backup-info$", path)
         if m_backup_info:
             service_id = m_backup_info.group(1)
@@ -1439,6 +1644,68 @@ class AgentHandler(BaseHTTPRequestHandler):
                     else "All container images are up to date"
                 )
                 return self._send_json(200, {"message": msg, "updatesAvailable": len(updates)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/host/wake":
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw_body = self.rfile.read(min(length, 8192)).decode("utf-8", errors="replace") if length > 0 else "{}"
+                payload = json.loads(raw_body or "{}")
+                mac = (payload.get("mac") or "").strip()
+                broadcast = (payload.get("broadcast") or "255.255.255.255").strip()
+                port = int(payload.get("port") or 9)
+                self._audit("host_wake", mac)
+                send_wol_packet(mac, broadcast, port)
+                return self._send_json(200, {"message": f"Wake-on-LAN magic packet sent to {mac}"})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/host/quick-command":
+            if DISABLE_EXEC:
+                return self._send_json(403, {"error": "Command execution disabled by DISABLE_EXEC=true"})
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw_body = self.rfile.read(min(length, 8192)).decode("utf-8", errors="replace") if length > 0 else "{}"
+                payload = json.loads(raw_body or "{}")
+                cmd = (payload.get("command") or "").strip()
+                if not cmd:
+                    return self._send_json(400, {"error": "Empty command"})
+                self._audit("host_quick_command", cmd[:80])
+                proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30)
+                combined = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
+                return self._send_json(200, {"exitCode": proc.returncode, "output": combined or "(no output)"})
+            except subprocess.TimeoutExpired:
+                return self._send_json(504, {"error": "Command timed out (30s)"})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m_sys_act = re.match(r"^/api/systemd/([^/]+)/(start|stop|restart)$", path)
+        if m_sys_act:
+            unit, action = m_sys_act.group(1), m_sys_act.group(2)
+            try:
+                self._audit(f"systemd_{action}", unit)
+                msg = control_systemd_service(unit, action)
+                return self._send_json(200, {"message": msg})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m_stack = re.match(r"^/api/stacks/([^/]+)/(start|stop|restart|update)$", path)
+        if m_stack:
+            project, action = m_stack.group(1), m_stack.group(2)
+            try:
+                self._audit(f"stack_{action}", project)
+                msg = control_compose_stack(project, action)
+                refresh_snapshot_cache()
+                return self._send_json(200, {"message": msg})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
@@ -1677,6 +1944,9 @@ class AgentHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if "--qr" in sys.argv:
+        print_qr_onboarding()
+        sys.exit(0)
     _init_history_db()
     threading.Thread(target=_background_collector, daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), AgentHandler)

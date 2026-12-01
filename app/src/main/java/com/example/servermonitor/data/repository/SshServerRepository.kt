@@ -530,6 +530,48 @@ class SshServerRepository(
             }
         }
 
+    override suspend fun runHostQuickCommand(command: String): Result<ExecResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (code, out) = runSsh(command, timeoutMs = 30_000)
+            ExecResult(exitCode = code, output = out.ifBlank { "(no output)" })
+        }
+    }
+
+    override suspend fun fetchSystemdUnits(): Result<List<com.example.servermonitor.data.model.SystemdUnitInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val units = listOf("docker", "tailscaled", "ssh", "smbd", "nfs-server", "cloudflared", "casaos")
+            val script = units.joinToString("\n") { u ->
+                "echo \"$u|||\$(systemctl is-active $u 2>/dev/null || echo inactive)|||\$(systemctl show $u --property=Description --value 2>/dev/null)\""
+            }
+            val (_, out) = runSsh(script, timeoutMs = 15_000)
+            out.lines().mapNotNull { line ->
+                val p = line.split("|||")
+                if (p.size < 2) null
+                else com.example.servermonitor.data.model.SystemdUnitInfo(
+                    unit = p[0].trim(),
+                    activeState = p[1].trim(),
+                    subState = "",
+                    description = p.getOrNull(2)?.trim().orEmpty().ifBlank { p[0].trim() }
+                )
+            }
+        }
+    }
+
+    override suspend fun controlSystemdUnit(unit: String, action: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (code, out) = runSsh("sudo -n systemctl $action $unit || systemctl $action $unit", timeoutMs = 20_000)
+            if (code != 0) throw IllegalStateException(out)
+            "$unit: $action OK"
+        }
+    }
+
+    override suspend fun fetchSystemdLogs(unit: String, tail: Int): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (_, out) = runSsh("journalctl -u $unit -n $tail --no-pager", timeoutMs = 15_000)
+            out.lines().filter { it.isNotBlank() }
+        }
+    }
+
     override suspend fun fetchHostProcesses(): Result<List<HostProcess>> = withContext(Dispatchers.IO) {
         runCatching {
             val (_, out) = runSsh("ps -eo pid,comm,%cpu,%mem --sort=-%cpu | sed -n '2,16p'")

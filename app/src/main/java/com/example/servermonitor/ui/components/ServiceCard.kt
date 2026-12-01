@@ -50,8 +50,8 @@ import com.example.servermonitor.data.model.ServiceStatus
 import com.example.servermonitor.ui.theme.StatusColors
 import java.util.Locale
 
-private val CardShape = RoundedCornerShape(16.dp)
-private val BadgeShape = RoundedCornerShape(10.dp)
+private val CardShape = RoundedCornerShape(20.dp)
+private val BadgeShape = RoundedCornerShape(12.dp)
 private val PillShape = RoundedCornerShape(50)
 private val UpdateShape = RoundedCornerShape(8.dp)
 private val ActionPillPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
@@ -101,12 +101,12 @@ fun ServiceCard(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = StatusColors.frostedCardBg,
         shape = CardShape,
         border = BorderStroke(
             1.dp,
-            if (isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            if (isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else StatusColors.frostedBorder
         ),
         modifier = modifier
             .fillMaxWidth()
@@ -166,19 +166,44 @@ fun ServiceCard(
                     val netText = if (service.netInMbps > 0f || service.netOutMbps > 0f) {
                         String.format(Locale.US, " • ↓%.1f ↑%.1fM", service.netInMbps, service.netOutMbps)
                     } else ""
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "CPU %.1f%% • %d MB%s",
-                            service.cpuPercent,
-                            service.memoryMb,
-                            netText
-                        ),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val memText = if (service.memoryLimitMb > 0) {
+                        "${service.memoryMb}/${service.memoryLimitMb} MB"
+                    } else {
+                        "${service.memoryMb} MB"
+                    }
+                    val isOomRisk = service.memoryLimitMb > 0 && service.memoryMb >= (service.memoryLimitMb * 0.85f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "CPU %.1f%% • %s%s",
+                                service.cpuPercent,
+                                memText,
+                                netText
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (isOomRisk) StatusColors.paused else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isOomRisk) {
+                            Surface(
+                                color = StatusColors.stopped.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "OOM RISK",
+                                    color = StatusColors.stopped,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 if (isPinned) {

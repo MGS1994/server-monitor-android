@@ -1,5 +1,6 @@
 package com.example.servermonitor.ui.components
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,11 +31,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,9 +85,18 @@ fun HostToolsContent(
     toolsInfo: HostToolsInfo?,
     isLoading: Boolean,
     onRefresh: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    smartDrives: List<com.example.servermonitor.data.model.SmartDriveInfo> = emptyList(),
+    systemdUnits: List<com.example.servermonitor.data.model.SystemdUnitInfo> = emptyList(),
+    quickOutput: String? = null,
+    isRunningQuickCmd: Boolean = false,
+    readOnly: Boolean = false,
+    onControlSystemd: (String, String) -> Unit = { _, _ -> },
+    onViewSystemdLogs: (String) -> Unit = {},
+    onRunQuickCommand: (String) -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    var customCmd by remember { mutableStateOf("") }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -105,7 +117,12 @@ fun HostToolsContent(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 FilterChip(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -115,6 +132,16 @@ fun HostToolsContent(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     label = { Text("System & Tools") }
+                )
+                FilterChip(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    label = { Text("SMART & Systemd") }
+                )
+                FilterChip(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    label = { Text("Quick Actions") }
                 )
             }
 
@@ -134,6 +161,191 @@ fun HostToolsContent(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         processes.forEach { proc ->
                             ProcessCard(proc)
+                        }
+                    }
+                }
+            } else if (selectedTab == 2) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "S.M.A.R.T. Drive Health",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (smartDrives.isEmpty()) {
+                        Text(
+                            text = "No physical drives or `smartctl` data available.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        smartDrives.forEach { d ->
+                            val healthColor = when (d.health.uppercase()) {
+                                "PASSED" -> StatusColors.running
+                                "FAILED" -> StatusColors.stopped
+                                else -> StatusColors.paused
+                            }
+                            Surface(
+                                color = StatusColors.frostedCardBg,
+                                shape = RoundedCornerShape(16.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, StatusColors.frostedBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${d.device} • ${d.size}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(d.model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        val extra = buildList {
+                                            d.tempC?.let { add("${it.toInt()}°C") }
+                                            d.powerOnHours?.let { add("${it}h on") }
+                                        }.joinToString(" • ")
+                                        if (extra.isNotBlank()) {
+                                            Text(extra, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    Surface(
+                                        color = healthColor.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = d.health,
+                                            color = healthColor,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Systemd Host Services",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (systemdUnits.isEmpty()) {
+                        Text(
+                            text = "No systemd units reported.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        systemdUnits.forEach { u ->
+                            val isActive = u.activeState == "active"
+                            val stColor = if (isActive) StatusColors.running else StatusColors.stopped
+                            Surface(
+                                color = StatusColors.frostedCardBg,
+                                shape = RoundedCornerShape(16.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, StatusColors.frostedBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(u.unit, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            Text(u.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Surface(
+                                            color = stColor.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = u.activeState,
+                                                color = stColor,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        androidx.compose.material3.OutlinedButton(onClick = { onViewSystemdLogs(u.unit) }) {
+                                            Text("Logs")
+                                        }
+                                        if (!readOnly) {
+                                            androidx.compose.material3.OutlinedButton(
+                                                onClick = { onControlSystemd(u.unit, if (isActive) "restart" else "start") }
+                                            ) {
+                                                Text(if (isActive) "Restart" else "Start")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (selectedTab == 3) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "1-Tap Host Quick Actions",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    val presets = listOf(
+                        "Uptime" to "uptime -p",
+                        "Apt Upgrades" to "apt list --upgradable 2>/dev/null | head -n 25",
+                        "Tailscale" to "tailscale status",
+                        "Listening Ports" to "ss -tulpn | head -n 20"
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        presets.forEach { (label, cmd) ->
+                            androidx.compose.material3.FilledTonalButton(
+                                enabled = !isRunningQuickCmd && !readOnly,
+                                onClick = { onRunQuickCommand(cmd) }
+                            ) {
+                                Text(label)
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = customCmd,
+                            onValueChange = { customCmd = it },
+                            label = { Text("Custom host command") },
+                            placeholder = { Text("df -hT") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        androidx.compose.material3.Button(
+                            enabled = customCmd.isNotBlank() && !isRunningQuickCmd && !readOnly,
+                            onClick = { onRunQuickCommand(customCmd) }
+                        ) {
+                            Text(if (isRunningQuickCmd) "..." else "Run")
+                        }
+                    }
+                    quickOutput?.let { out ->
+                        Surface(
+                            color = Color(0xFF070A10),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = out,
+                                color = Color(0xFFE2E8F0),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                ),
+                                modifier = Modifier.padding(12.dp)
+                            )
                         }
                     }
                 }

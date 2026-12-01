@@ -85,9 +85,9 @@ fun ServerOverviewCard(
     ) {
         // Hero Server Identity Card
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            color = StatusColors.frostedCardBg,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, StatusColors.frostedBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -293,9 +293,9 @@ fun ServerOverviewCard(
 
         // Storage & Network Bento Card
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            color = StatusColors.frostedCardBg,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, StatusColors.frostedBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -496,9 +496,9 @@ private fun BentoGaugeCard(
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        color = StatusColors.frostedCardBg,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, StatusColors.frostedBorder),
         modifier = modifier
     ) {
         Column(
@@ -527,14 +527,22 @@ private fun BentoGaugeCard(
                 modifier = Modifier.size(84.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(modifier = Modifier.size(76.dp)) {
-                    val stroke = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round)
+                Canvas(modifier = Modifier.size(78.dp)) {
+                    val stroke = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round)
+                    val glowStroke = Stroke(width = 16.dp.toPx(), cap = StrokeCap.Round)
                     drawArc(
                         color = trackColor,
                         startAngle = 140f,
                         sweepAngle = 260f,
                         useCenter = false,
                         style = stroke
+                    )
+                    drawArc(
+                        color = gaugeColor.copy(alpha = 0.18f),
+                        startAngle = 140f,
+                        sweepAngle = 260f * animated,
+                        useCenter = false,
+                        style = glowStroke
                     )
                     drawArc(
                         color = gaugeColor,

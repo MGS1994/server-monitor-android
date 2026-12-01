@@ -350,6 +350,88 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun controlComposeStack(project: String, action: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(project, "UTF-8")
+            val json = requestJson("POST", "$baseUrl/api/stacks/$encoded/$action", readTimeoutSec = 180)
+            json.optString("message", "Stack $action complete")
+        }
+    }
+
+    override suspend fun fetchSmartDrives(): Result<List<com.example.servermonitor.data.model.SmartDriveInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("GET", "$baseUrl/api/host/smart", readTimeoutSec = 15)
+            val arr = json.optJSONArray("drives") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val temp = if (o.has("tempC") && !o.isNull("tempC")) o.optDouble("tempC").toFloat() else null
+                    val poh = if (o.has("powerOnHours") && !o.isNull("powerOnHours")) o.optInt("powerOnHours") else null
+                    add(
+                        com.example.servermonitor.data.model.SmartDriveInfo(
+                            device = o.optString("device", ""),
+                            model = o.optString("model", ""),
+                            size = o.optString("size", ""),
+                            health = o.optString("health", "UNKNOWN"),
+                            tempC = temp,
+                            powerOnHours = poh
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    override suspend fun fetchSystemdUnits(): Result<List<com.example.servermonitor.data.model.SystemdUnitInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("GET", "$baseUrl/api/systemd", readTimeoutSec = 15)
+            val arr = json.optJSONArray("units") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        com.example.servermonitor.data.model.SystemdUnitInfo(
+                            unit = o.optString("unit", ""),
+                            activeState = o.optString("activeState", "unknown"),
+                            subState = o.optString("subState", ""),
+                            description = o.optString("description", "")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    override suspend fun controlSystemdUnit(unit: String, action: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(unit, "UTF-8")
+            val json = requestJson("POST", "$baseUrl/api/systemd/$encoded/$action", readTimeoutSec = 25)
+            json.optString("message", "$unit $action OK")
+        }
+    }
+
+    override suspend fun fetchSystemdLogs(unit: String, tail: Int): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(unit, "UTF-8")
+            val json = requestJson("GET", "$baseUrl/api/systemd/$encoded/logs?tail=$tail", readTimeoutSec = 15)
+            val arr = json.optJSONArray("logs") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) add(arr.optString(i))
+            }
+        }
+    }
+
+    override suspend fun runHostQuickCommand(command: String): Result<com.example.servermonitor.data.model.ExecResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("command", command).toString()
+            val json = requestJson("POST", "$baseUrl/api/host/quick-command", readTimeoutSec = 35, jsonBody = body)
+            com.example.servermonitor.data.model.ExecResult(
+                exitCode = json.optInt("exitCode", 0),
+                output = json.optString("output", "")
+            )
+        }
+    }
+
     override suspend fun fetchHostProcesses(): Result<List<HostProcess>> = withContext(Dispatchers.IO) {
         runCatching {
             val json = requestJson("GET", "$baseUrl/api/host/processes")
@@ -600,6 +682,7 @@ class HttpServerRepository(
             pid = pidVal,
             cpuPercent = obj.optDouble("cpuPercent", obj.optDouble("cpu", 0.0)).toFloat(),
             memoryMb = obj.optInt("memoryMb", 0),
+            memoryLimitMb = obj.optInt("memoryLimitMb", 0),
             netInMbps = obj.optDouble("netInMbps", 0.0).toFloat(),
             netOutMbps = obj.optDouble("netOutMbps", 0.0).toFloat(),
             netSummary = obj.optString("netSummary", ""),
