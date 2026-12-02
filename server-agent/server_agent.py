@@ -1104,7 +1104,10 @@ def get_smart_health():
     except Exception:
         blockdevices = []
 
-    smartctl_bin = shutil.which("smartctl")
+    smartctl_bin = shutil.which("smartctl") or next(
+        (p for p in ("/usr/sbin/smartctl", "/sbin/smartctl") if os.path.isfile(p)),
+        None,
+    )
     for dev in blockdevices:
         if dev.get("type") != "disk":
             continue

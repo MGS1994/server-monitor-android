@@ -582,7 +582,7 @@ class SshServerRepository(
                     if (o.optString("type") != "disk") continue
                     val name = o.optString("name", "").trim()
                     if (name.isEmpty() || name.startsWith("zram") || name.startsWith("loop") || name.startsWith("ram") || name.contains("boot")) continue
-                    val model = o.optString("model", "").trim().ifBlank { name }
+                    val model = o.optString("model", "").trim().takeIf { it.isNotEmpty() && it != "null" } ?: name
                     val size = o.optString("size", "").trim()
                     add(
                         com.example.servermonitor.data.model.SmartDriveInfo(
