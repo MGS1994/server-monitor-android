@@ -40,11 +40,11 @@ Read the full **[Privacy Policy](PRIVACY_POLICY.md)**. Before installing, here i
 
 ## Screenshots
 
-| Overview (Bento Gauges) | Services (Pin, Sort & 1-Tap Pills) | Docker Resources |
+| Overview (Bento Gauges & Network) | Services (Hybrid Cards & Sort) | Docker Resources |
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/dashboard.jpg" width="210" alt="Overview Dashboard" /> | <img src="docs/screenshots/services.jpg" width="210" alt="Services" /> | <img src="docs/screenshots/docker-resources.jpg" width="210" alt="Docker Resources" /> |
 
-| Host Processes | System, Drives & Tailscale | Connection, SSH & Updates |
+| Host Processes | SMART & Systemd | Connection, SSH & Updates |
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/host-processes.jpg" width="210" alt="Host Processes" /> | <img src="docs/screenshots/host-tools.jpg" width="210" alt="Host System & Tools" /> | <img src="docs/screenshots/connection-settings.jpg" width="210" alt="Server Connection & Settings" /> |
 
@@ -61,7 +61,7 @@ Read the full **[Privacy Policy](PRIVACY_POLICY.md)**. Before installing, here i
 - **S.M.A.R.T. Drive Health, Systemd Services & 1-Tap Host Quick Actions**: Inspect physical drive health/temps (`smartctl`), manage host `systemd` units + `journalctl` logs, and run preset or custom host commands from the **Host** tab.
 - **Live, 1h, 24h & 7d Metrics History**: `server_agent.py` records 1 sample/minute in SQLite (`metrics_history.db`, 7-day retention) and the Android app caches history in **Room** with **Live / 1h / 24h / 7d** sparkline charts.
 - **Pin / Favorite & Sort Services**: Star/pin favorite containers (`jellyfin`, `sonarr`, etc.) to the top with `↑` / `↓` custom ordering, and sort by **Pinned**, **Name A–Z**, **Running**, **CPU ↓**, or **Memory ↓**.
-- **1-Tap Inline Service Controls**: Compact `30dp` action pills (**Pause**, **Stop**, **Start**, **Restart**, **Update**) right on every service card, plus **Remove Container (`docker rm`)** in the detail sheet:
+- **Hybrid Service Cards & Expandable Action Dock**: Status-ring monograms, inline CPU bars, `UI ↗` glass pills, a 1-tap primary action icon (`Pause` / `Start` / `Update`), and a tap-to-expand dock (**Pause**, **Stop**, **Start**, **Restart**, **Update**) on every service card, plus **Remove Container (`docker rm`)** in the detail sheet:
   - Uses `docker compose pull && up -d` for writable Compose stacks (automatically bumping pinned tags when a newer version is available).
   - Automatically falls back to **Watchtower one-shot** (`containrrr/watchtower --run-once --cleanup`) for **CasaOS** apps and standalone containers.
 - **Pinned-Tag & `:latest` Update Detection**: Checks both `:latest` manifest digests and newer stable Docker Hub tags for pinned images.

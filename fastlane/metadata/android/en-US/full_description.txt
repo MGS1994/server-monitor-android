@@ -5,7 +5,7 @@ Key Features:
 • LAN-to-Tailscale Auto-Failover: Configure a primary LAN URL and fallback Tailscale URL per profile for seamless switching when leaving home Wi-Fi.
 • Real-Time Telemetry & History: Live CPU, Memory, Network RX/TX, multi-drive Storage, and 1h / 24h / 7d SQLite/Room sparkline charts.
 • Docker & Compose Stack Management: Group containers by Compose project, start/stop/restart/update whole stacks, spot OOM-risk containers, and get cascade-restart dependency warnings.
-• Safe Mode & Verified Backups: Preview destructive actions (Remove Container, Delete Image/Volume, Restore Backup, and Disk Cleanup including selectable backup files) with optional Biometric/PIN lock and tar -tzf backup integrity verification.
+• Safe Mode & Verified Backups: Preview destructive actions (Remove Container, Delete Image/Volume, Restore Backup, and Disk Cleanup including selectable backup files) with optional Biometric/PIN lock and transactional, path-safe backup verification.
 • Host Observability: Inspect S.M.A.R.T. drive health & temps, manage systemd units + journalctl logs, run read-only Host Quick Actions, and wake sleeping servers via Wake-on-LAN (WoL).
 • Background Health Alerts & Incident Timeline: Periodic WorkManager checks notify you of high CPU/RAM/Disk, OOM kills, or unhealthy containers and record a local Incident Timeline.
 
