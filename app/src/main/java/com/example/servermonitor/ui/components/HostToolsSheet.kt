@@ -178,7 +178,7 @@ fun HostToolsContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        if (smartDrives.any { it.health == "NO SMARTCTL" || it.health == "NO PERM" }) {
+                        if (smartDrives.any { it.health == "NO SMARTCTL" }) {
                             Text(
                                 text = "Tip: Install `smartmontools` (`sudo apt install smartmontools`) for S.M.A.R.T. health & temps.",
                                 style = MaterialTheme.typography.labelSmall,
@@ -189,6 +189,7 @@ fun HostToolsContent(
                             val healthColor = when (d.health.uppercase()) {
                                 "PASSED" -> StatusColors.running
                                 "FAILED" -> StatusColors.stopped
+                                "EMMC", "NO SMART" -> MaterialTheme.colorScheme.onSurfaceVariant
                                 else -> StatusColors.paused
                             }
                             Surface(

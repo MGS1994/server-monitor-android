@@ -27,7 +27,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.6.3"
+AGENT_VERSION = "2.6.4"
 HOST = os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -1117,13 +1117,33 @@ def get_smart_health():
         model = (dev.get("model") or "").strip() or dev_name
         size = (dev.get("size") or "").strip()
         dev_path = f"/dev/{dev_name}"
-        health = "NO SMARTCTL" if not smartctl_bin else "UNKNOWN"
+        health = "NO SMARTCTL" if not smartctl_bin else "NO SMART"
         temp_c = None
         power_hours = None
-        if smartctl_bin:
-            rc_s, s_out, _ = run_cmd([smartctl_bin, "-H", "-A", "-j", dev_path], timeout=6)
+        if dev_name.startswith("mmcblk"):
+            health = "EMMC"
+            eol_path = f"/sys/block/{dev_name}/device/pre_eol_info"
+            life_path = f"/sys/block/{dev_name}/device/life_time"
+            try:
+                if os.path.isfile(eol_path):
+                    eol_val = open(eol_path).read().strip().lower()
+                    if eol_val in ("0x01", "1"):
+                        health = "PASSED"
+                    elif eol_val in ("0x02", "2"):
+                        health = "WARNING"
+                    elif eol_val in ("0x03", "3"):
+                        health = "FAILED"
+                if os.path.isfile(life_path):
+                    life_parts = open(life_path).read().strip().split()
+                    if life_parts:
+                        pct_bucket = int(life_parts[0], 16) * 10
+                        model = f"{model} (~{pct_bucket}% wear)"
+            except Exception:
+                pass
+        elif smartctl_bin:
+            rc_s, s_out, s_err = run_cmd([smartctl_bin, "-H", "-A", "-j", dev_path], timeout=6)
             if rc_s not in (0, 4) or not s_out.strip().startswith("{"):
-                rc_s, s_out, _ = run_cmd(["sudo", "-n", smartctl_bin, "-H", "-A", "-j", dev_path], timeout=6)
+                rc_s, s_out, s_err = run_cmd(["sudo", "-n", smartctl_bin, "-H", "-A", "-j", dev_path], timeout=6)
             if s_out.strip().startswith("{"):
                 try:
                     data = json.loads(s_out)
@@ -1132,7 +1152,7 @@ def get_smart_health():
                         health = "PASSED"
                     elif passed is False:
                         health = "FAILED"
-                    else:
+                    elif "permission denied" in (s_out + s_err).lower():
                         health = "NO PERM"
                     temp_val = data.get("temperature", {}).get("current")
                     if isinstance(temp_val, (int, float)):
@@ -1142,6 +1162,8 @@ def get_smart_health():
                         power_hours = int(poh)
                 except Exception:
                     pass
+            elif "permission denied" in (s_err or "").lower():
+                health = "NO PERM"
         drives.append({
             "device": dev_path,
             "model": model,
@@ -1165,16 +1187,20 @@ def get_systemd_services():
     for unit in _configured_systemd_units():
         if not re.match(r"^[a-zA-Z0-9@._-]+$", unit):
             continue
-        rc_load, load_out, _ = run_cmd(["systemctl", "show", unit, "--property=LoadState,ActiveState,SubState,Description", "--value"], timeout=4)
+        rc_load, load_out, _ = run_cmd(["systemctl", "show", unit, "--property=LoadState,ActiveState,SubState,Description"], timeout=4)
         if rc_load != 0:
             continue
-        lines = load_out.splitlines()
-        load_state = lines[0].strip() if len(lines) > 0 else "not-found"
+        props = {}
+        for line in load_out.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                props[k.strip()] = v.strip()
+        load_state = props.get("LoadState", "not-found")
         if load_state == "not-found":
             continue
-        active_state = lines[1].strip() if len(lines) > 1 else "unknown"
-        sub_state = lines[2].strip() if len(lines) > 2 else ""
-        desc = lines[3].strip() if len(lines) > 3 else unit
+        active_state = props.get("ActiveState", "unknown")
+        sub_state = props.get("SubState", "")
+        desc = props.get("Description") or unit
         units.append({
             "unit": unit,
             "activeState": active_state,

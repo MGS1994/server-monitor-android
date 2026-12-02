@@ -32,7 +32,7 @@ fun SparklineChart(
         val w = size.width
         val h = size.height
         if (showGrid) {
-            val gridColor = Color.White.copy(alpha = 0.06f)
+            val gridColor = Color(0xFF94A3B8).copy(alpha = 0.14f)
             for (i in 1..2) {
                 val y = h * (i / 3f)
                 drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f)

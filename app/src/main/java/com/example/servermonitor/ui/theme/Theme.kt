@@ -60,13 +60,25 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 object StatusColors {
-    val running = Color(0xFF34D399)
-    val paused = Color(0xFFFBBF24)
-    val stopped = Color(0xFFF87171)
+    val running = Color(0xFF22C55E)
+    val paused = Color(0xFFF59E0B)
+    val stopped = Color(0xFFEF4444)
     val updating = Color(0xFF38BDF8)
-    val frostedBorder = Color.White.copy(alpha = 0.08f)
-    val frostedCardBg = Color(0xFF121726).copy(alpha = 0.88f)
     val memoryPurple = Color(0xFF818CF8)
+
+    val frostedBorder: Color
+        @Composable get() = if (isSystemInDarkTheme()) {
+            Color.White.copy(alpha = 0.08f)
+        } else {
+            Color(0xFF0F172A).copy(alpha = 0.09f)
+        }
+
+    val frostedCardBg: Color
+        @Composable get() = if (isSystemInDarkTheme()) {
+            Color(0xFF121726).copy(alpha = 0.88f)
+        } else {
+            Color.White.copy(alpha = 0.94f)
+        }
 }
 
 @Composable

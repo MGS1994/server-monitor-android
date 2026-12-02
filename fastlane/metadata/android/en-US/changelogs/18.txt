@@ -1,0 +1,3 @@
+• Fixed Light Mode adaptation on Overview, Services, Stack headers, Host SMART/Systemd cards, and the floating bottom navigation bar
+• Added eMMC health/wear detection (/sys/block/mmcblk*/device/pre_eol_info & life_time) and hid smartmontools tip when smartctl is working
+• Fixed systemd unit status parsing (Key=Value) so running units show active + Restart
