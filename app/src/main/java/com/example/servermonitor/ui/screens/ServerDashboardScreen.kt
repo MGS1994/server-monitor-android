@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -728,34 +730,74 @@ fun ServerDashboardScreen(
 
                     if (selectedNavTab == 1) {
                         item(key = "services_header") {
+                            var showSortMenu by remember { mutableStateOf(false) }
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "Services (${filtered.size})",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column {
+                                        Text(
+                                            text = "Services",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        val updateSuffix = if (uiState.updatableCount > 0) {
+                                            " • ${uiState.updatableCount} update${if (uiState.updatableCount == 1) "" else "s"}"
+                                        } else ""
+                                        Text(
+                                            text = "${filtered.size} containers$updateSuffix",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         if (!readOnly && uiState.serverConfig.connectionMode == ConnectionMode.AGENT) {
-                                            OutlinedButton(
-                                                onClick = viewModel::checkDockerUpdates,
-                                                enabled = !uiState.isCheckingDockerUpdates
+                                            Surface(
+                                                color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                                                shape = CircleShape,
+                                                border = androidx.compose.foundation.BorderStroke(
+                                                    1.dp,
+                                                    com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                                                )
                                             ) {
-                                                Text(if (uiState.isCheckingDockerUpdates) "Checking..." else "Check Updates")
+                                                IconButton(
+                                                    onClick = viewModel::checkDockerUpdates,
+                                                    enabled = !uiState.isCheckingDockerUpdates,
+                                                    modifier = Modifier.size(38.dp)
+                                                ) {
+                                                    if (uiState.isCheckingDockerUpdates) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(16.dp),
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            Icons.Default.Refresh,
+                                                            contentDescription = "Check Updates",
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                         if (uiState.updatableCount > 0 && !readOnly) {
                                             FilledTonalButton(
                                                 onClick = { showUpdateAllConfirm = true },
-                                                enabled = !uiState.isUpdatingAll
+                                                enabled = !uiState.isUpdatingAll,
+                                                shape = RoundedCornerShape(50),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(38.dp)
                                             ) {
                                                 Text(
-                                                    if (uiState.isUpdatingAll) "Updating..."
-                                                    else "Update All (${uiState.updatableCount})"
+                                                    text = if (uiState.isUpdatingAll) "Updating..."
+                                                    else "Update All (${uiState.updatableCount})",
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
@@ -769,14 +811,80 @@ fun ServerDashboardScreen(
                                     placeholder = { Text("Search services...") },
                                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                     trailingIcon = {
-                                        if (uiState.searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = { viewModel.setSearchQuery("") }) {
-                                                Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(end = 6.dp)
+                                        ) {
+                                            if (uiState.searchQuery.isNotEmpty()) {
+                                                IconButton(
+                                                    onClick = { viewModel.setSearchQuery("") },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Clear, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                            Box {
+                                                Surface(
+                                                    color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                                                    shape = RoundedCornerShape(50),
+                                                    border = androidx.compose.foundation.BorderStroke(
+                                                        1.dp,
+                                                        com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                                                    ),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .clickable { showSortMenu = true }
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Sort",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Icon(
+                                                            Icons.Default.KeyboardArrowDown,
+                                                            contentDescription = "Sort options",
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showSortMenu,
+                                                    onDismissRequest = { showSortMenu = false }
+                                                ) {
+                                                    ServiceSortOrder.entries.forEach { order ->
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Text(
+                                                                    if (uiState.serverConfig.sortOrder == order) "✓ ${order.label}"
+                                                                    else order.label
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                viewModel.setSortOrder(order)
+                                                                showSortMenu = false
+                                                            }
+                                                        )
+                                                    }
+                                                    HorizontalDivider()
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(if (uiState.groupByCompose) "✓ Group by Stack" else "Group by Stack")
+                                                        },
+                                                        onClick = {
+                                                            viewModel.toggleComposeGrouping()
+                                                            showSortMenu = false
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(14.dp)
+                                    shape = RoundedCornerShape(16.dp)
                                 )
 
                                 Row(
@@ -786,38 +894,17 @@ fun ServerDashboardScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     ServiceFilter.entries.forEach { filter ->
+                                        val chipLabel = when (filter) {
+                                            ServiceFilter.ALL -> "All (${uiState.services.size})"
+                                            ServiceFilter.UPDATES -> if (uiState.updatableCount > 0) "Updates • ${uiState.updatableCount}" else filter.label
+                                            else -> filter.label
+                                        }
                                         FilterChip(
                                             selected = uiState.filter == filter,
                                             onClick = { viewModel.setFilter(filter) },
-                                            label = { Text(filter.label) }
+                                            label = { Text(chipLabel) }
                                         )
                                     }
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Sort:",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    ServiceSortOrder.entries.forEach { order ->
-                                        FilterChip(
-                                            selected = uiState.serverConfig.sortOrder == order,
-                                            onClick = { viewModel.setSortOrder(order) },
-                                            label = { Text(order.label) }
-                                        )
-                                    }
-                                    FilterChip(
-                                        selected = uiState.groupByCompose,
-                                        onClick = viewModel::toggleComposeGrouping,
-                                        label = { Text(if (uiState.groupByCompose) "Grouped: Stack" else "Flat List") }
-                                    )
                                 }
                             }
                         }

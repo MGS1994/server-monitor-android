@@ -30,12 +30,30 @@ if $SUDO test -f "$ENV_FILE" 2>/dev/null; then
   if [ -z "${DISABLE_EXEC:-}" ]; then
     DISABLE_EXEC="$($SUDO grep -E '^DISABLE_EXEC=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
   fi
+  if [ -z "${TLS_CERT:-}" ]; then
+    TLS_CERT="$($SUDO grep -E '^TLS_CERT=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
+  fi
+  if [ -z "${TLS_KEY:-}" ]; then
+    TLS_KEY="$($SUDO grep -E '^TLS_KEY=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
+  fi
 fi
 
-HOST="${HOST:-0.0.0.0}"
+# Prefer Tailscale IP or primary LAN IP over wildcard 0.0.0.0
+DETECTED_IP=""
+if command -v tailscale >/dev/null 2>&1; then
+  DETECTED_IP="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+fi
+if [ -z "$DETECTED_IP" ]; then
+  DETECTED_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+fi
+
+HOST="${HOST:-${DETECTED_IP:-127.0.0.1}}"
 PORT="${PORT:-8085}"
 READ_ONLY="${READ_ONLY:-false}"
 DISABLE_EXEC="${DISABLE_EXEC:-false}"
+ENABLE_TLS="${ENABLE_TLS:-false}"
+TLS_CERT="${TLS_CERT:-}"
+TLS_KEY="${TLS_KEY:-}"
 
 if [ -z "${API_TOKEN:-}" ]; then
   if command -v openssl >/dev/null 2>&1; then
@@ -52,6 +70,20 @@ chmod +x "$INSTALL_DIR/server_agent.py"
 # Stop any previously running manual/nohup instance
 pkill -f "$INSTALL_DIR/server_agent.py" 2>/dev/null || pkill -f "[s]erver_agent.py" 2>/dev/null || true
 
+if [ "$ENABLE_TLS" = "true" ] && [ -z "$TLS_CERT" ] && [ -z "$TLS_KEY" ] && command -v openssl >/dev/null 2>&1; then
+  TLS_DIR="$ENV_DIR/tls"
+  $SUDO mkdir -p "$TLS_DIR"
+  TLS_CERT="$TLS_DIR/cert.pem"
+  TLS_KEY="$TLS_DIR/key.pem"
+  SAN_IP="${DETECTED_IP:-127.0.0.1}"
+  $SUDO openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
+    -keyout "$TLS_KEY" -out "$TLS_CERT" \
+    -subj "/CN=server-monitor-agent" \
+    -addext "subjectAltName=IP:${SAN_IP},IP:127.0.0.1,DNS:localhost" >/dev/null 2>&1
+  $SUDO chmod 600 "$TLS_KEY"
+  $SUDO chmod 644 "$TLS_CERT"
+fi
+
 USED_SYSTEMD=false
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   SUDO=""
@@ -66,6 +98,8 @@ PORT=$PORT
 API_TOKEN=$API_TOKEN
 READ_ONLY=$READ_ONLY
 DISABLE_EXEC=$DISABLE_EXEC
+TLS_CERT=$TLS_CERT
+TLS_KEY=$TLS_KEY
 EOF
     $SUDO chmod 600 "$ENV_FILE"
 
@@ -112,7 +146,11 @@ if [ "$(id -u)" -ne 0 ] && ! id -nG "$(id -un)" | grep -qw docker; then
   echo "   Run: sudo usermod -aG docker $(id -un) && newgrp docker"
 fi
 
-LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+SCHEME="http"
+if [ -n "$TLS_CERT" ] && [ -n "$TLS_KEY" ]; then
+  SCHEME="https"
+fi
+LAN_IP="${DETECTED_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
 echo ""
 echo "✅ Server Monitor Agent is running!"
 if [ "$USED_SYSTEMD" = true ]; then
@@ -121,7 +159,8 @@ else
   echo "   Mode        : nohup + @reboot cron fallback"
 fi
 echo "   Install dir : $INSTALL_DIR"
-echo "   Server URL  : http://${LAN_IP:-<YOUR_SERVER_IP>}:$PORT"
+echo "   Bind host   : $HOST:$PORT"
+echo "   Server URL  : ${SCHEME}://${LAN_IP:-<YOUR_SERVER_IP>}:$PORT"
 echo "   Bearer Token: $API_TOKEN"
 echo ""
 echo "If you use UFW firewall, allow port $PORT:"

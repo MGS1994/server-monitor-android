@@ -1,7 +1,9 @@
 package com.example.servermonitor.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,19 +29,25 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,6 +108,8 @@ fun ServiceCard(
         }
     }
 
+    var actionsExpanded by rememberSaveable(service.id) { mutableStateOf(false) }
+
     Surface(
         color = StatusColors.frostedCardBg,
         shape = CardShape,
@@ -118,33 +128,28 @@ fun ServiceCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                    Surface(
-                        color = badgeColor.copy(alpha = 0.18f),
-                        shape = BadgeShape,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeColor
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(statusColor)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(badgeColor.copy(alpha = 0.14f))
+                        .border(2.dp, statusColor, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeColor
                     )
                 }
 
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -154,7 +159,8 @@ fun ServiceCard(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Text(
                             text = "v${service.currentVersion}",
@@ -162,16 +168,43 @@ fun ServiceCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
+                        if (service.hasUpdate) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = PillShape
+                            ) {
+                                Text(
+                                    text = "↑ v${service.availableUpdateVersion}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                     }
+
+                    LinearProgressIndicator(
+                        progress = { (service.cpuPercent / 100f).coerceIn(0.02f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth(0.85f)
+                            .height(2.dp)
+                            .clip(PillShape),
+                        color = if (service.status == ServiceStatus.RUNNING) statusColor else MaterialTheme.colorScheme.outlineVariant,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        strokeCap = StrokeCap.Round
+                    )
+
                     val netText = if (service.netInMbps > 0f || service.netOutMbps > 0f) {
                         String.format(Locale.US, " • ↓%.1f ↑%.1fM", service.netInMbps, service.netOutMbps)
                     } else ""
-                    val memText = if (service.memoryLimitMb > 0) {
+                    val isOomRisk = service.memoryLimitMb > 0 && service.memoryMb >= (service.memoryLimitMb * 0.85f)
+                    val memText = if (isOomRisk) {
                         "${service.memoryMb}/${service.memoryLimitMb} MB"
                     } else {
                         "${service.memoryMb} MB"
                     }
-                    val isOomRisk = service.memoryLimitMb > 0 && service.memoryMb >= (service.memoryLimitMb * 0.85f)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -179,7 +212,7 @@ fun ServiceCard(
                         Text(
                             text = String.format(
                                 Locale.US,
-                                "CPU %.1f%% • %s%s",
+                                "%.1f%% • %s%s",
                                 service.cpuPercent,
                                 memText,
                                 netText
@@ -206,45 +239,115 @@ fun ServiceCard(
                     }
                 }
 
-                if (isPinned) {
-                    if (canMoveUp) {
-                        IconButton(onClick = onMoveUp, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(18.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (webUiUrl != null) {
+                        Surface(
+                            color = StatusColors.frostedCardBg,
+                            shape = PillShape,
+                            border = BorderStroke(1.dp, StatusColors.frostedBorder),
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .clickable { onOpenWebUiClick(webUiUrl) }
+                        ) {
+                            Text(
+                                text = "UI ↗",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
                         }
                     }
-                    if (canMoveDown) {
-                        IconButton(onClick = onMoveDown, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(18.dp))
+
+                    IconButton(onClick = onTogglePin, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = if (isPinned) "Unpin" else "Pin",
+                            tint = if (isPinned) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+
+                    if (!readOnly) {
+                        if (isBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else if (service.hasUpdate) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onUpdateClick)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_system_update),
+                                        contentDescription = "Update",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        } else if (service.status == ServiceStatus.RUNNING) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onPauseClick)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_pause),
+                                        contentDescription = "Pause",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        } else if (service.status != ServiceStatus.UPDATING) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onStartClick)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Start",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { actionsExpanded = !actionsExpanded },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (actionsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (actionsExpanded) "Collapse actions" else "Expand actions",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
-                }
-                IconButton(onClick = onTogglePin, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = if (isPinned) "Unpin" else "Pin",
-                        tint = if (isPinned) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                if (webUiUrl != null) {
-                    TextButton(
-                        onClick = { onOpenWebUiClick(webUiUrl) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Text("UI", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-
-                if (isBusy) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 }
             }
 
             if (service.oomKilled || (service.exitCode != 0 && service.status != ServiceStatus.RUNNING)) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     shape = UpdateShape
@@ -262,110 +365,91 @@ fun ServiceCard(
                 }
             }
 
-            if (service.hasUpdate) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = UpdateShape
-                ) {
-                    Text(
-                        text = "Update available: v${service.availableUpdateVersion}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
+            AnimatedVisibility(visible = actionsExpanded && !readOnly) {
+                Column {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = StatusColors.frostedBorder)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (service.status == ServiceStatus.RUNNING) {
+                            OutlinedButton(
+                                onClick = onPauseClick,
+                                enabled = !isBusy,
+                                shape = PillShape,
+                                contentPadding = ActionPillPadding,
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Icon(painterResource(R.drawable.ic_pause), contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Pause", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = onStopClick,
+                                enabled = !isBusy,
+                                shape = PillShape,
+                                contentPadding = ActionPillPadding,
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("Stop", style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onStartClick,
+                                enabled = !isBusy && service.status != ServiceStatus.UPDATING,
+                                shape = PillShape,
+                                contentPadding = ActionPillPadding,
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Start", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
 
-            if (!readOnly) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (service.status == ServiceStatus.RUNNING) {
                         OutlinedButton(
-                            onClick = onPauseClick,
-                            enabled = !isBusy,
-                            shape = PillShape,
-                            contentPadding = ActionPillPadding,
-                            modifier = Modifier.height(30.dp)
-                        ) {
-                            Icon(painterResource(R.drawable.ic_pause), contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Pause", style = MaterialTheme.typography.labelSmall)
-                        }
-                        OutlinedButton(
-                            onClick = onStopClick,
-                            enabled = !isBusy,
-                            shape = PillShape,
-                            contentPadding = ActionPillPadding,
-                            modifier = Modifier.height(30.dp)
-                        ) {
-                            Text("Stop", style = MaterialTheme.typography.labelSmall)
-                        }
-                    } else {
-                        FilledTonalButton(
-                            onClick = onStartClick,
+                            onClick = onRestartClick,
                             enabled = !isBusy && service.status != ServiceStatus.UPDATING,
                             shape = PillShape,
                             contentPadding = ActionPillPadding,
                             modifier = Modifier.height(30.dp)
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Start", style = MaterialTheme.typography.labelSmall)
+                            Text("Restart", style = MaterialTheme.typography.labelSmall)
                         }
-                    }
 
-                    OutlinedButton(
-                        onClick = onRestartClick,
-                        enabled = !isBusy && service.status != ServiceStatus.UPDATING,
-                        shape = PillShape,
-                        contentPadding = ActionPillPadding,
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Restart", style = MaterialTheme.typography.labelSmall)
-                    }
+                        if (service.hasUpdate) {
+                            FilledTonalButton(
+                                onClick = onUpdateClick,
+                                enabled = !isBusy,
+                                shape = PillShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                                ),
+                                contentPadding = ActionPillPadding,
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Icon(painterResource(R.drawable.ic_system_update), contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Update", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
 
-                    if (service.oomKilled || (service.exitCode != 0 && service.status != ServiceStatus.RUNNING)) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = UpdateShape
-                ) {
-                    Text(
-                        text = if (service.oomKilled) {
-                            "OOM Killed (Exit ${service.exitCode})"
-                        } else {
-                            "Exited with code ${service.exitCode}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
-            if (service.hasUpdate) {
-                        FilledTonalButton(
-                            onClick = onUpdateClick,
-                            enabled = !isBusy,
-                            shape = PillShape,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer
-                            ),
-                            contentPadding = ActionPillPadding,
-                            modifier = Modifier.height(30.dp)
-                        ) {
-                            Icon(painterResource(R.drawable.ic_system_update), contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Update", style = MaterialTheme.typography.labelSmall)
+                        if (isPinned && canMoveUp) {
+                            IconButton(onClick = onMoveUp, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (isPinned && canMoveDown) {
+                            IconButton(onClick = onMoveDown, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }

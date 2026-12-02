@@ -71,8 +71,8 @@ Read the full **[Privacy Policy](PRIVACY_POLICY.md)**. Before installing, here i
 - **System & CPU Info + Redesigned Host Tools**: Displays CPU model, core/thread count, architecture, and temperature, alongside Material 3 cards for **Memory & Swap**, **Mounted Drives**, **Tailscale** status/peers, and **Top Processes**.
 - **Docker Resources Manager & Prune**: Inspect and delete individual unused **Images**, **Volumes**, and **Networks**, or prune all unused images (`docker image prune -a -f`).
 - **In-App Self-Update Pop-Up & Adaptive App Icon**: Automatically checks GitHub Releases on launch (in the `github` build) and shows a **What's New** pop-up with 1-tap **Download & Install** — plus a Google Play-compliant `play` flavor (`PRIVACY_POLICY.md`).
-- **1-Tap Agent Self-Update**: Detects outdated `server_agent.py` versions and lets you update the server agent in 1 tap (`POST /api/agent/self-update`).
-- **Security & Guardrails**: `systemd` service with `chmod 600` env file, `READ_ONLY=true` / `DISABLE_EXEC=true` / `ALLOW_HOST_SHELL=false` flags (restricting host quick-commands to safe read-only presets by default), OkHttp LAN/Tailscale-only cleartext enforcement, client-IP audit logging, `EncryptedSharedPreferences` (`AES256_GCM`), and optional HTTPS/TLS (`TLS_CERT` / `TLS_KEY`).
+- **1-Tap Agent Self-Update**: Detects outdated `server_agent.py` versions and lets you update the server agent in 1 tap (`POST /api/agent/self-update`) with ECDSA SHA-256 signature verification.
+- **Security & Guardrails**: Fail-closed Bearer token auth (`hmac.compare_digest` + startup guard), `systemd` service with `chmod 600` env file, `READ_ONLY=true` / `DISABLE_EXEC=true` / `ALLOW_HOST_SHELL=false` flags, transactional Tar-Slip-safe backup restore, OkHttp LAN/Tailscale-only cleartext enforcement, `EncryptedSharedPreferences` (`AES256_GCM`), and TLS 1.2+ (`TLS_CERT` / `TLS_KEY` or `ENABLE_TLS=true`).
 - **Android Home Screen Widget**: View server status, CPU/RAM, and running container count from your home screen.
 
 ---
@@ -87,7 +87,7 @@ Run this on your Linux Docker host — it downloads `server_agent.py`, generates
 curl -fsSL https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/install.sh | bash
 ```
 *(Or inspect first: `curl -fsSLO https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/install.sh && less install.sh && bash install.sh`)*
-*(Optional env flags: `HOST=0.0.0.0 PORT=8085 API_TOKEN=... READ_ONLY=true DISABLE_EXEC=true` — e.g. set `HOST=100.x.x.x` to bind only to Tailscale or `HOST=127.0.0.1` behind a reverse proxy)*
+*(Optional env flags: `HOST=127.0.0.1 PORT=8085 API_TOKEN=... READ_ONLY=true DISABLE_EXEC=true ENABLE_TLS=true` — `install.sh` auto-detects your Tailscale/LAN IP while manual runs default to `127.0.0.1`)*
 
 ### Manual Setup
 1. Download or copy `server-agent/server_agent.py` to your Linux Docker host.
@@ -113,7 +113,7 @@ sudo systemctl daemon-reload 2>/dev/null || true
 ## 2. Android App Installation
 
 ### Option A: Install Pre-built APK (or use In-App Updater / Obtainium)
-1. Download `server-monitor-v2.6.4.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
+1. Download `server-monitor-v2.7.0.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
 2. Open it in your phone's **Files** app and allow **Install unknown apps** if prompted.
    - *Upgrading from `v2.1.0` or earlier:* Starting with `v2.2.0`, APKs are signed with a permanent release keystore instead of a debug key, so please **uninstall the older debug build once** before installing `v2.2.0` (all future updates from `v2.2.0+` will install in-place).
    - *Note on Google Play Protect:* Because GitHub APKs are sideloaded outside the Play Store, Android may still show *"Unrecognized developer"*. Tap **More details → Install anyway** (or build directly from source below).
@@ -126,7 +126,7 @@ Requirements: JDK 17 and Android SDK (API 35).
 ```
 
 The APK will be generated at:
-`app/build/outputs/apk/debug/server-monitor-v<versionName>.apk`
+`app/build/outputs/apk/github/release/server-monitor-v<versionName>.apk`
 
 ---
 

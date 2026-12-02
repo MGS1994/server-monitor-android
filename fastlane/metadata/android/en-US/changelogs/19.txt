@@ -1,0 +1,2 @@
+- Redesigned Services screen & tiles with a sleek Hybrid layout: unified Search + Sort dropdown, single-line Update All button, status-ring monograms, inline CPU bars, 1-tap quick action buttons, and tap-to-expand action docks.
+- Security hardening (P0/P1): fail-closed Bearer auth, removed debug signing fallback, transactional Tar-Slip-safe backup restore, ECDSA-signed agent self-update verification, tightened network binding & TLS 1.2+ defaults, and automated security regression tests.

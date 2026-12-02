@@ -7,12 +7,16 @@ Usage:
   PORT=8085 API_TOKEN=my-secret python3 server_agent.py
 """
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import glob
+import hashlib
+import hmac
 import json
 import logging
 import os
+import pathlib
 import platform
 import py_compile
 import re
@@ -22,19 +26,29 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.6.4"
-HOST = os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
+AGENT_VERSION = "2.7.0"
+HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
 TLS_CERT = os.environ.get("TLS_CERT", "").strip()
 TLS_KEY = os.environ.get("TLS_KEY", "").strip()
 READ_ONLY = os.environ.get("READ_ONLY", "false").strip().lower() in ("1", "true", "yes")
 DISABLE_EXEC = os.environ.get("DISABLE_EXEC", "false").strip().lower() in ("1", "true", "yes")
+ALLOW_INSECURE_NO_AUTH = os.environ.get("ALLOW_INSECURE_NO_AUTH", "false").strip().lower() in ("1", "true", "yes")
+ALLOW_UNSIGNED_AGENT_UPDATE = os.environ.get("ALLOW_UNSIGNED_AGENT_UPDATE", "false").strip().lower() in ("1", "true", "yes")
+
+AGENT_SIGNING_PUBKEY_PEM = """-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7Ogn1Ny3p0UWd9VCYTNHkU6eWZSt
+yGBVdNytno4sD7qfkd8iNRNHHNISvsEXEPeFUt9pJUIaRKGriWBa8E/b5A==
+-----END PUBLIC KEY-----
+"""
 
 logging.basicConfig(
     level=logging.INFO,
@@ -746,14 +760,48 @@ def _find_config_mount(service_id):
     return None
 
 
+def _safe_backup_path(service_id):
+    if not service_id or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", service_id):
+        raise ValueError("Invalid service name for backup")
+    backup_dir_real = os.path.realpath(_BACKUP_DIR)
+    candidate = os.path.realpath(os.path.join(backup_dir_real, f"{service_id}-latest.tar.gz"))
+    if os.path.commonpath([backup_dir_real, candidate]) != backup_dir_real:
+        raise ValueError("Unsafe backup path")
+    return candidate
+
+
+def _validate_tar_archive(backup_file, target_dir):
+    target_real = os.path.realpath(target_dir)
+    count = 0
+    with tarfile.open(backup_file, "r:gz") as tf:
+        for member in tf.getmembers():
+            count += 1
+            if member.isdev() or member.isfifo():
+                raise ValueError(f"Unsafe special file in archive: {member.name}")
+            posix_parts = pathlib.PurePosixPath(member.name).parts
+            if os.path.isabs(member.name) or member.name.startswith("/") or ".." in posix_parts:
+                raise ValueError(f"Unsafe path traversal in archive: {member.name}")
+            member_dest = os.path.realpath(os.path.join(target_real, member.name))
+            if os.path.commonpath([target_real, member_dest]) != target_real:
+                raise ValueError(f"Archive entry escapes target directory: {member.name}")
+            if member.issym() or member.islnk():
+                if os.path.isabs(member.linkname) or member.linkname.startswith("/"):
+                    raise ValueError(f"Unsafe absolute link target in archive: {member.name} -> {member.linkname}")
+                base_dir = target_real if member.islnk() else os.path.dirname(member_dest)
+                link_dest = os.path.realpath(os.path.join(base_dir, member.linkname))
+                if os.path.commonpath([target_real, link_dest]) != target_real:
+                    raise ValueError(f"Archive link escapes target directory: {member.name} -> {member.linkname}")
+    return count
+
+
 def _verify_service_backup_archive(backup_file):
     if not os.path.isfile(backup_file):
         return False, 0, "Backup archive not found"
-    rc, out, err = run_cmd(["tar", "-tzf", backup_file], timeout=30)
-    if rc != 0:
-        return False, 0, err or "Archive integrity check failed"
-    count = len([line for line in out.splitlines() if line.strip()])
-    return True, count, f"Verified • {count} entries"
+    try:
+        count = _validate_tar_archive(backup_file, "/tmp/verify_root")
+        return True, count, f"Verified • {count} entries"
+    except Exception as e:
+        return False, 0, str(e) or "Archive integrity check failed"
 
 
 def _get_service_backup_info(service_id):
@@ -768,7 +816,7 @@ def _get_service_backup_info(service_id):
                 est_mb = 0.0
     os.makedirs(_BACKUP_DIR, exist_ok=True)
     free_gb = round(shutil.disk_usage(_BACKUP_DIR).free / (1024**3), 1)
-    backup_file = os.path.join(_BACKUP_DIR, f"{service_id}-latest.tar.gz")
+    backup_file = _safe_backup_path(service_id)
     has_backup = os.path.isfile(backup_file)
     backup_ts = None
     backup_mb = 0.0
@@ -799,28 +847,95 @@ def _create_service_backup(service_id):
     if not config_path or not os.path.isdir(config_path):
         raise RuntimeError(f"No writable config directory found for {service_id}")
     os.makedirs(_BACKUP_DIR, exist_ok=True)
-    backup_file = os.path.join(_BACKUP_DIR, f"{service_id}-latest.tar.gz")
-    rc, _, err = run_cmd(["tar", "-czf", backup_file, "-C", config_path, "."], timeout=180)
-    if rc != 0:
-        raise RuntimeError(err or "tar backup failed")
-    ok, _, vmsg = _verify_service_backup_archive(backup_file)
-    if not ok:
-        raise RuntimeError(f"Backup verification failed: {vmsg}")
-    return backup_file
+    backup_file = _safe_backup_path(service_id)
+    tmp_backup = f"{backup_file}.tmp.{os.getpid()}"
+    try:
+        rc, _, err = run_cmd(["tar", "-czf", tmp_backup, "-C", config_path, "."], timeout=180)
+        if rc != 0:
+            raise RuntimeError(err or "tar backup failed")
+        ok, _, vmsg = _verify_service_backup_archive(tmp_backup)
+        if not ok:
+            raise RuntimeError(f"Backup verification failed: {vmsg}")
+        os.replace(tmp_backup, backup_file)
+        return backup_file
+    except Exception:
+        if os.path.exists(tmp_backup):
+            os.remove(tmp_backup)
+        raise
 
 
 def _restore_service_backup(service_id):
     config_path = _find_config_mount(service_id)
-    backup_file = os.path.join(_BACKUP_DIR, f"{service_id}-latest.tar.gz")
+    backup_file = _safe_backup_path(service_id)
     if not os.path.isfile(backup_file):
         raise LookupError(f"No backup found for {service_id}")
     if not config_path or not os.path.isdir(config_path):
         raise RuntimeError(f"Config directory not found for {service_id}")
-    run_cmd(["docker", "stop", service_id], timeout=45)
-    rc, _, err = run_cmd(["tar", "-xzf", backup_file, "-C", config_path], timeout=180)
-    run_cmd(["docker", "start", service_id], timeout=30)
-    if rc != 0:
-        raise RuntimeError(err or "tar restore failed")
+
+    config_real = os.path.realpath(config_path)
+    parent_dir = os.path.dirname(config_real)
+    _validate_tar_archive(backup_file, config_real)
+
+    staging_dir = tempfile.mkdtemp(prefix=f".restore_stage_{service_id}_", dir=parent_dir)
+    pre_restore_dir = os.path.join(parent_dir, f".pre_restore_{service_id}_{int(time.time())}")
+    stopped = False
+    try:
+        rc, _, err = run_cmd(["tar", "-xzf", backup_file, "-C", staging_dir], timeout=180)
+        if rc != 0:
+            raise RuntimeError(err or "tar staging extract failed")
+
+        rc_stop, _, err_stop = run_cmd(["docker", "stop", service_id], timeout=45)
+        if rc_stop != 0:
+            raise RuntimeError(err_stop or f"Failed to stop {service_id} before restore")
+        stopped = True
+
+        shutil.move(config_real, pre_restore_dir)
+        try:
+            shutil.move(staging_dir, config_real)
+        except Exception:
+            if os.path.exists(pre_restore_dir) and not os.path.exists(config_real):
+                shutil.move(pre_restore_dir, config_real)
+            raise
+
+        shutil.rmtree(pre_restore_dir, ignore_errors=True)
+        rc_start, _, err_start = run_cmd(["docker", "start", service_id], timeout=30)
+        if rc_start != 0:
+            raise RuntimeError(err_start or f"Restored files, but failed to start {service_id}")
+    except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        if stopped:
+            run_cmd(["docker", "start", service_id], timeout=30)
+        raise
+
+
+def _verify_agent_update_signature(code_bytes, sig_b64_bytes, pubkey_pem=AGENT_SIGNING_PUBKEY_PEM):
+    openssl_bin = shutil.which("openssl")
+    if not openssl_bin:
+        raise RuntimeError("openssl binary is required to verify signed agent updates")
+    try:
+        sig_raw = base64.b64decode(sig_b64_bytes.strip(), validate=True)
+    except Exception as e:
+        raise ValueError("Invalid base64 signature format") from e
+    if not sig_raw:
+        raise ValueError("Empty agent update signature")
+    with tempfile.TemporaryDirectory(prefix="agent_verify_") as tmpdir:
+        code_path = os.path.join(tmpdir, "agent.py")
+        sig_path = os.path.join(tmpdir, "agent.sig")
+        pub_path = os.path.join(tmpdir, "pubkey.pem")
+        with open(code_path, "wb") as f:
+            f.write(code_bytes)
+        with open(sig_path, "wb") as f:
+            f.write(sig_raw)
+        with open(pub_path, "w", encoding="utf-8") as f:
+            f.write(pubkey_pem)
+        res = subprocess.run(
+            [openssl_bin, "dgst", "-sha256", "-verify", pub_path, "-signature", sig_path, code_path],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode != 0:
+            raise ValueError(f"Signature verification failed: {(res.stderr or res.stdout).strip()}")
 
 
 def _format_bytes(num_bytes):
@@ -1271,6 +1386,9 @@ def control_compose_stack(project, action):
 
 
 def print_qr_onboarding():
+    if not API_TOKEN:
+        print("Error: API_TOKEN must be set before generating an onboarding URI.", file=sys.stderr)
+        sys.exit(1)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
@@ -1382,9 +1500,11 @@ class AgentHandler(BaseHTTPRequestHandler):
 
     def _authorized(self):
         if not API_TOKEN:
-            return True
+            if ALLOW_INSECURE_NO_AUTH and self.client_address and self.client_address[0] in ("127.0.0.1", "::1"):
+                return True
+            return False
         auth = self.headers.get("Authorization", "")
-        return auth == f"Bearer {API_TOKEN}"
+        return hmac.compare_digest(auth, f"Bearer {API_TOKEN}")
 
     def _audit(self, action, target="-"):
         client_ip = self.client_address[0] if self.client_address else "unknown"
@@ -1568,7 +1688,7 @@ class AgentHandler(BaseHTTPRequestHandler):
             service_id = m_backup_verify.group(1)
             try:
                 validate_service_id(service_id)
-                backup_file = os.path.join(_BACKUP_DIR, f"{service_id}-latest.tar.gz")
+                backup_file = _safe_backup_path(service_id)
                 ok, count, msg = _verify_service_backup_archive(backup_file)
                 return self._send_json(200, {"verified": ok, "fileCount": count, "message": msg})
             except ValueError as e:
@@ -1622,7 +1742,8 @@ class AgentHandler(BaseHTTPRequestHandler):
         if path == "/api/agent/self-update":
             try:
                 self._audit("agent_self_update", "server_agent.py")
-                raw_url = "https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent/server_agent.py"
+                base_raw = "https://raw.githubusercontent.com/MGS1994/server-monitor-android/main/server-agent"
+                raw_url = f"{base_raw}/server_agent.py"
                 req = urllib.request.Request(raw_url, headers={"User-Agent": "server-monitor-agent"})
                 with urllib.request.urlopen(req, timeout=20) as resp:
                     if resp.status != 200:
@@ -1630,6 +1751,16 @@ class AgentHandler(BaseHTTPRequestHandler):
                     new_code = resp.read()
                 if len(new_code) < 1000:
                     return self._send_json(502, {"error": "Downloaded agent file is unexpectedly small"})
+                if not ALLOW_UNSIGNED_AGENT_UPDATE:
+                    sig_url = f"{base_raw}/server_agent.py.sig"
+                    sig_req = urllib.request.Request(sig_url, headers={"User-Agent": "server-monitor-agent"})
+                    with urllib.request.urlopen(sig_req, timeout=15) as sresp:
+                        if sresp.status != 200:
+                            return self._send_json(502, {"error": f"Signature download returned HTTP {sresp.status}"})
+                        sig_b64 = sresp.read()
+                    _verify_agent_update_signature(new_code, sig_b64)
+                else:
+                    logger.warning("ALLOW_UNSIGNED_AGENT_UPDATE=true: skipping signature verification")
                 self_path = os.path.abspath(__file__)
                 tmp_path = f"{self_path}.tmp"
                 with open(tmp_path, "wb") as f:
@@ -1999,16 +2130,37 @@ class AgentHandler(BaseHTTPRequestHandler):
             return self._send_json(500, {"error": str(e)})
 
 
+def _validate_startup_config():
+    global HOST
+    if not API_TOKEN:
+        if ALLOW_INSECURE_NO_AUTH:
+            logger.warning("ALLOW_INSECURE_NO_AUTH=true with empty API_TOKEN: forcing HOST=127.0.0.1 (localhost-only).")
+            HOST = "127.0.0.1"
+        else:
+            logger.error("API_TOKEN is empty. Refusing to start without authentication. Set API_TOKEN or use install.sh.")
+            sys.exit(1)
+    if bool(TLS_CERT) != bool(TLS_KEY):
+        logger.error("Both TLS_CERT and TLS_KEY must be set together.")
+        sys.exit(1)
+    if TLS_CERT and (not os.path.isfile(TLS_CERT) or not os.path.isfile(TLS_KEY)):
+        logger.error("TLS_CERT or TLS_KEY file does not exist.")
+        sys.exit(1)
+    if HOST in ("0.0.0.0", "::") and not (TLS_CERT and TLS_KEY):
+        logger.warning("Agent is binding to %s without TLS. Prefer Tailscale/LAN IP or configure TLS_CERT/TLS_KEY.", HOST)
+
+
 if __name__ == "__main__":
     if "--qr" in sys.argv:
         print_qr_onboarding()
         sys.exit(0)
+    _validate_startup_config()
     _init_history_db()
     threading.Thread(target=_background_collector, daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), AgentHandler)
     scheme = "http"
     if TLS_CERT and TLS_KEY:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(certfile=TLS_CERT, keyfile=TLS_KEY)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         scheme = "https"
