@@ -27,7 +27,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.6.1"
+AGENT_VERSION = "2.6.2"
 HOST = os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -1095,40 +1095,50 @@ def send_wol_packet(mac_str, broadcast="255.255.255.255", port=9):
 
 
 def get_smart_health():
-    rc, out, _ = run_cmd(["lsblk", "-dn", "-o", "NAME,TYPE,MODEL,SIZE"], timeout=5)
+    rc, out, _ = run_cmd(["lsblk", "-dn", "-J", "-o", "NAME,TYPE,MODEL,SIZE"], timeout=5)
     drives = []
     if rc != 0 or not out:
         return {"drives": [], "note": "lsblk unavailable"}
-    for line in out.splitlines():
-        parts = line.split(None, 3)
-        if len(parts) < 2 or parts[1] != "disk":
+    try:
+        blockdevices = json.loads(out).get("blockdevices") or []
+    except Exception:
+        blockdevices = []
+
+    smartctl_bin = shutil.which("smartctl")
+    for dev in blockdevices:
+        if dev.get("type") != "disk":
             continue
-        dev_name = parts[0].strip()
-        model = parts[2].strip() if len(parts) > 2 else dev_name
-        size = parts[3].strip() if len(parts) > 3 else ""
+        dev_name = (dev.get("name") or "").strip()
+        if not dev_name or dev_name.startswith(("zram", "loop", "ram")) or "boot" in dev_name:
+            continue
+        model = (dev.get("model") or "").strip() or dev_name
+        size = (dev.get("size") or "").strip()
         dev_path = f"/dev/{dev_name}"
-        health = "UNKNOWN"
+        health = "NO SMARTCTL" if not smartctl_bin else "UNKNOWN"
         temp_c = None
         power_hours = None
-        rc_s, s_out, _ = run_cmd(["smartctl", "-H", "-A", "-j", dev_path], timeout=6)
-        if rc_s not in (0, 4) or not s_out.strip().startswith("{"):
-            rc_s, s_out, _ = run_cmd(["sudo", "-n", "smartctl", "-H", "-A", "-j", dev_path], timeout=6)
-        if s_out.strip().startswith("{"):
-            try:
-                data = json.loads(s_out)
-                passed = data.get("smart_status", {}).get("passed")
-                if passed is True:
-                    health = "PASSED"
-                elif passed is False:
-                    health = "FAILED"
-                temp_val = data.get("temperature", {}).get("current")
-                if isinstance(temp_val, (int, float)):
-                    temp_c = float(temp_val)
-                poh = data.get("power_on_time", {}).get("hours")
-                if isinstance(poh, (int, float)):
-                    power_hours = int(poh)
-            except Exception:
-                pass
+        if smartctl_bin:
+            rc_s, s_out, _ = run_cmd([smartctl_bin, "-H", "-A", "-j", dev_path], timeout=6)
+            if rc_s not in (0, 4) or not s_out.strip().startswith("{"):
+                rc_s, s_out, _ = run_cmd(["sudo", "-n", smartctl_bin, "-H", "-A", "-j", dev_path], timeout=6)
+            if s_out.strip().startswith("{"):
+                try:
+                    data = json.loads(s_out)
+                    passed = data.get("smart_status", {}).get("passed")
+                    if passed is True:
+                        health = "PASSED"
+                    elif passed is False:
+                        health = "FAILED"
+                    else:
+                        health = "NO PERM"
+                    temp_val = data.get("temperature", {}).get("current")
+                    if isinstance(temp_val, (int, float)):
+                        temp_c = float(temp_val)
+                    poh = data.get("power_on_time", {}).get("hours")
+                    if isinstance(poh, (int, float)):
+                        power_hours = int(poh)
+                except Exception:
+                    pass
         drives.append({
             "device": dev_path,
             "model": model,

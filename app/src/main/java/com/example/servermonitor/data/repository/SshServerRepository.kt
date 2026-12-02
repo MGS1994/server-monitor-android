@@ -572,6 +572,31 @@ class SshServerRepository(
         }
     }
 
+    override suspend fun fetchSmartDrives(): Result<List<com.example.servermonitor.data.model.SmartDriveInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (_, out) = runSsh("lsblk -dn -J -o NAME,TYPE,MODEL,SIZE", timeoutMs = 10_000)
+            val arr = org.json.JSONObject(out).optJSONArray("blockdevices") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    if (o.optString("type") != "disk") continue
+                    val name = o.optString("name", "").trim()
+                    if (name.isEmpty() || name.startsWith("zram") || name.startsWith("loop") || name.startsWith("ram") || name.contains("boot")) continue
+                    val model = o.optString("model", "").trim().ifBlank { name }
+                    val size = o.optString("size", "").trim()
+                    add(
+                        com.example.servermonitor.data.model.SmartDriveInfo(
+                            device = "/dev/$name",
+                            model = model,
+                            size = size,
+                            health = "NO SMARTCTL"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     override suspend fun fetchHostProcesses(): Result<List<HostProcess>> = withContext(Dispatchers.IO) {
         runCatching {
             val (_, out) = runSsh("ps -eo pid,comm,%cpu,%mem --sort=-%cpu | sed -n '2,16p'")

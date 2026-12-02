@@ -173,11 +173,18 @@ fun HostToolsContent(
                     )
                     if (smartDrives.isEmpty()) {
                         Text(
-                            text = "No physical drives or `smartctl` data available.",
+                            text = "No physical drives detected (install `smartmontools` on host for S.M.A.R.T. stats).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
+                        if (smartDrives.any { it.health == "NO SMARTCTL" || it.health == "NO PERM" }) {
+                            Text(
+                                text = "Tip: Install `smartmontools` (`sudo apt install smartmontools`) for S.M.A.R.T. health & temps.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         smartDrives.forEach { d ->
                             val healthColor = when (d.health.uppercase()) {
                                 "PASSED" -> StatusColors.running

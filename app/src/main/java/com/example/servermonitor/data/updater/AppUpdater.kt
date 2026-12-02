@@ -83,7 +83,11 @@ object AppUpdater {
                 for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
                     val url = a.optString("browser_download_url", "")
-                    if (url.endsWith(".apk", ignoreCase = true)) {
+                    val name = a.optString("name", url).lowercase()
+                    if (url.endsWith(".apk", ignoreCase = true) &&
+                        !name.contains("-fdroid") &&
+                        !name.startsWith("store-")
+                    ) {
                         apkUrl = url
                         break
                     }

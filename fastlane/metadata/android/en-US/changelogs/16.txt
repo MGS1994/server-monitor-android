@@ -1,0 +1,2 @@
+• Fixed in-app updater to always select server-monitor-v*.apk (skipping store/fdroid APKs so updates install in-place)
+• Improved S.M.A.R.T. drive detection (lsblk JSON parsing + SSH support + clear smartmontools hint)
