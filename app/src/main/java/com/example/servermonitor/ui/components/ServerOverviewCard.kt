@@ -61,6 +61,8 @@ fun ServerOverviewCard(
     totalCount: Int,
     cpuHistory: List<Float>,
     memoryHistory: List<Float>,
+    netInHistory: List<Float> = emptyList(),
+    netOutHistory: List<Float> = emptyList(),
     selectedRange: HistoryRange,
     onSelectRange: (HistoryRange) -> Unit,
     isPruning: Boolean,
@@ -229,17 +231,32 @@ fun ServerOverviewCard(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = String.format(Locale.US, "RX %.1f Mbps", server.networkInMbps),
-                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
+                        val rxSeries = if (netInHistory.size >= 2) netInHistory else listOf(0f, server.networkInMbps)
+                        val rxPeak = (rxSeries.maxOrNull() ?: 0f)
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "RX %.1f Mbps", server.networkInMbps),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            SparklineChart(
+                                values = rxSeries,
+                                lineColor = MaterialTheme.colorScheme.primary,
+                                maxValue = (rxPeak * 1.2f).coerceAtLeast(1f),
+                                showGrid = true
                             )
                             Text(
-                                text = "Download",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = String.format(Locale.US, "Download • Peak %.1f", rxPeak),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
                         }
                     }
@@ -248,17 +265,32 @@ fun ServerOverviewCard(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = String.format(Locale.US, "TX %.1f Mbps", server.networkOutMbps),
-                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                                color = StatusColors.running,
-                                fontWeight = FontWeight.Bold
+                        val txSeries = if (netOutHistory.size >= 2) netOutHistory else listOf(0f, server.networkOutMbps)
+                        val txPeak = (txSeries.maxOrNull() ?: 0f)
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "TX %.1f Mbps", server.networkOutMbps),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = StatusColors.running,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            SparklineChart(
+                                values = txSeries,
+                                lineColor = StatusColors.running,
+                                maxValue = (txPeak * 1.2f).coerceAtLeast(1f),
+                                showGrid = true
                             )
                             Text(
-                                text = "Upload",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = String.format(Locale.US, "Upload • Peak %.1f", txPeak),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
                         }
                     }

@@ -64,9 +64,13 @@ data class ServerMonitorUiState(
     val activeAlertBanner: String? = null,
     val cpuHistory: List<Float> = emptyList(),
     val memoryHistory: List<Float> = emptyList(),
+    val networkInHistory: List<Float> = emptyList(),
+    val networkOutHistory: List<Float> = emptyList(),
     val selectedHistoryRange: HistoryRange = HistoryRange.LIVE,
     val historicalCpu: List<Float> = emptyList(),
     val historicalMemory: List<Float> = emptyList(),
+    val historicalNetIn: List<Float> = emptyList(),
+    val historicalNetOut: List<Float> = emptyList(),
     val isLoadingHistory: Boolean = false,
     val serviceCpuHistory: Map<String, List<Float>> = emptyMap(),
     val showHostToolsSheet: Boolean = false,
@@ -120,6 +124,12 @@ data class ServerMonitorUiState(
 
     val displayedMemoryHistory: List<Float>
         get() = if (selectedHistoryRange == HistoryRange.LIVE) memoryHistory else historicalMemory
+
+    val displayedNetInHistory: List<Float>
+        get() = if (selectedHistoryRange == HistoryRange.LIVE) networkInHistory else historicalNetIn
+
+    val displayedNetOutHistory: List<Float>
+        get() = if (selectedHistoryRange == HistoryRange.LIVE) networkOutHistory else historicalNetOut
 
     val filteredServices: List<ServiceInfo>
         get() {
@@ -363,6 +373,8 @@ class ServerMonitorViewModel(
         _uiState.update { state ->
             val nextCpu = (state.cpuHistory + snapshot.server.cpuUsagePercent).takeLast(30)
             val nextMem = (state.memoryHistory + (snapshot.server.memoryUsageFraction * 100f)).takeLast(30)
+            val nextNetIn = (state.networkInHistory + snapshot.server.networkInMbps).takeLast(30)
+            val nextNetOut = (state.networkOutHistory + snapshot.server.networkOutMbps).takeLast(30)
             val nextSvcCpu = snapshot.services.associate { svc ->
                 val prev = state.serviceCpuHistory[svc.id].orEmpty()
                 svc.id to (prev + svc.cpuPercent).takeLast(30)
@@ -376,6 +388,8 @@ class ServerMonitorViewModel(
                 activeAlertBanner = banner,
                 cpuHistory = nextCpu,
                 memoryHistory = nextMem,
+                networkInHistory = nextNetIn,
+                networkOutHistory = nextNetOut,
                 serviceCpuHistory = nextSvcCpu
             )
         }
@@ -420,7 +434,9 @@ class ServerMonitorViewModel(
                     _uiState.update {
                         it.copy(
                             historicalCpu = cached.map { s -> s.cpuPercent },
-                            historicalMemory = cached.map { s -> s.memoryPercent }
+                            historicalMemory = cached.map { s -> s.memoryPercent },
+                            historicalNetIn = cached.map { s -> s.networkInMbps },
+                            historicalNetOut = cached.map { s -> s.networkOutMbps }
                         )
                     }
                 }
@@ -450,6 +466,8 @@ class ServerMonitorViewModel(
                         it.copy(
                             historicalCpu = samples.map { s -> s.cpuPercent },
                             historicalMemory = samples.map { s -> s.memoryPercent },
+                            historicalNetIn = samples.map { s -> s.networkInMbps },
+                            historicalNetOut = samples.map { s -> s.networkOutMbps },
                             isLoadingHistory = false
                         )
                     }

@@ -19,17 +19,29 @@ fun SparklineChart(
     values: List<Float>,
     modifier: Modifier = Modifier,
     lineColor: Color = MaterialTheme.colorScheme.primary,
-    maxValue: Float = 100f
+    maxValue: Float = 100f,
+    showGrid: Boolean = false
 ) {
     if (values.size < 2) return
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(if (showGrid) 40.dp else 28.dp)
     ) {
         val w = size.width
         val h = size.height
+        if (showGrid) {
+            val gridColor = Color.White.copy(alpha = 0.06f)
+            for (i in 1..2) {
+                val y = h * (i / 3f)
+                drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+            }
+            for (j in 1..4) {
+                val x = w * (j / 5f)
+                drawLine(gridColor, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
+            }
+        }
         val safeMax = maxValue.coerceAtLeast(1f)
         val stepX = w / (values.size - 1).coerceAtLeast(1)
 

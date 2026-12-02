@@ -1,0 +1,2 @@
+• Added side-by-side glowing RX (cyan) and TX (emerald) sparkline graphs with background grid & Peak labels to the Network Bento tile
+• Supports both live 30-sample streaming and 1h / 24h / 7d Room/agent history

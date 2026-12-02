@@ -638,6 +638,8 @@ fun ServerDashboardScreen(
                                     totalCount = uiState.services.size,
                                     cpuHistory = uiState.displayedCpuHistory,
                                     memoryHistory = uiState.displayedMemoryHistory,
+                                    netInHistory = uiState.displayedNetInHistory,
+                                    netOutHistory = uiState.displayedNetOutHistory,
                                     selectedRange = uiState.selectedHistoryRange,
                                     onSelectRange = viewModel::selectHistoryRange,
                                     isPruning = uiState.isPruning,
