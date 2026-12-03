@@ -535,4 +535,54 @@ class FakeServerRepository(
             )
         )
     }
+
+    override suspend fun fetchSmartDrives(): Result<List<com.example.servermonitor.data.model.SmartDriveInfo>> {
+        delay(simulatedLatencyMs)
+        return Result.success(
+            listOf(
+                com.example.servermonitor.data.model.SmartDriveInfo(
+                    device = "/dev/nvme0n1",
+                    model = "Samsung SSD 980 1TB",
+                    size = "931.5G",
+                    health = "PASSED",
+                    tempC = 36f,
+                    powerOnHours = 12480
+                ),
+                com.example.servermonitor.data.model.SmartDriveInfo(
+                    device = "/dev/mmcblk1",
+                    model = "eMMC 64G",
+                    size = "58.2G",
+                    health = "EMMC OK (10-20% wear)",
+                    tempC = null,
+                    powerOnHours = null
+                )
+            )
+        )
+    }
+
+    override suspend fun fetchSystemdUnits(): Result<List<com.example.servermonitor.data.model.SystemdUnitInfo>> {
+        delay(simulatedLatencyMs)
+        return Result.success(
+            listOf(
+                com.example.servermonitor.data.model.SystemdUnitInfo(
+                    unit = "docker",
+                    activeState = "active",
+                    subState = "running",
+                    description = "Docker Application Container Engine"
+                ),
+                com.example.servermonitor.data.model.SystemdUnitInfo(
+                    unit = "tailscaled",
+                    activeState = "active",
+                    subState = "running",
+                    description = "Tailscale node agent"
+                ),
+                com.example.servermonitor.data.model.SystemdUnitInfo(
+                    unit = "ssh",
+                    activeState = "active",
+                    subState = "running",
+                    description = "OpenBSD Secure Shell server"
+                )
+            )
+        )
+    }
 }

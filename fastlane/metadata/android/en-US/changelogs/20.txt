@@ -1,0 +1,3 @@
+- Polished Hybrid Service tiles so long container names (`jellyfin`, `mariadb_server`) no longer truncate next to version/update badges.
+- Shortened Host tab filter chips (`Processes`, `System`, `SMART & Units`, `Actions`) to prevent right-edge clipping.
+- Populated Demo Mode with sample SMART/eMMC drives and systemd units.

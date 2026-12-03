@@ -126,22 +126,22 @@ fun HostToolsContent(
                 FilterChip(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    label = { Text("Top Processes") }
+                    label = { Text("Processes") }
                 )
                 FilterChip(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    label = { Text("System & Tools") }
+                    label = { Text("System") }
                 )
                 FilterChip(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    label = { Text("SMART & Systemd") }
+                    label = { Text("SMART & Units") }
                 )
                 FilterChip(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
-                    label = { Text("Quick Actions") }
+                    label = { Text("Actions") }
                 )
             }
 
