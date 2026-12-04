@@ -144,6 +144,7 @@ if [ "$(id -u)" -ne 0 ] && ! id -nG "$(id -un)" | grep -qw docker; then
   echo ""
   echo "⚠️  User '$(id -un)' is not in the 'docker' group yet."
   echo "   Run: sudo usermod -aG docker $(id -un) && newgrp docker"
+  echo "   (Note: membership in the 'docker' group grants root-equivalent host privileges.)"
 fi
 
 SCHEME="http"

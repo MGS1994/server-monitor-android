@@ -33,7 +33,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.7.1"
+AGENT_VERSION = "2.8.0"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -41,8 +41,56 @@ TLS_CERT = os.environ.get("TLS_CERT", "").strip()
 TLS_KEY = os.environ.get("TLS_KEY", "").strip()
 READ_ONLY = os.environ.get("READ_ONLY", "false").strip().lower() in ("1", "true", "yes")
 DISABLE_EXEC = os.environ.get("DISABLE_EXEC", "false").strip().lower() in ("1", "true", "yes")
+ALLOW_EXEC = os.environ.get("ALLOW_EXEC", "false").strip().lower() in ("1", "true", "yes")
+EXEC_ENABLED = ALLOW_EXEC and not DISABLE_EXEC and not READ_ONLY
 ALLOW_INSECURE_NO_AUTH = os.environ.get("ALLOW_INSECURE_NO_AUTH", "false").strip().lower() in ("1", "true", "yes")
 ALLOW_UNSIGNED_AGENT_UPDATE = os.environ.get("ALLOW_UNSIGNED_AGENT_UPDATE", "false").strip().lower() in ("1", "true", "yes")
+
+_AUTH_RATE_LOCK = threading.Lock()
+_AUTH_FAILURES = {}
+_AUTH_BLOCKED_UNTIL = {}
+_AUTH_MAX_FAILURES = 10
+_AUTH_WINDOW_SECONDS = 60.0
+_AUTH_LOCKOUT_SECONDS = 60.0
+
+
+def _redact_secrets(text):
+    if text is None:
+        return ""
+    s = str(text)
+    if API_TOKEN:
+        s = s.replace(API_TOKEN, "[REDACTED]")
+    s = re.sub(r"(?i)(Bearer\s+)[^\s\"']+", r"\1[REDACTED]", s)
+    s = re.sub(r"(?i)(API_TOKEN|TOKEN|PASSWORD|SECRET)=([^\s&]+)", r"\1=[REDACTED]", s)
+    return s
+
+
+def _check_auth_rate_limit(client_ip):
+    now = time.monotonic()
+    with _AUTH_RATE_LOCK:
+        blocked_until = _AUTH_BLOCKED_UNTIL.get(client_ip, 0.0)
+        if blocked_until > now:
+            return False, max(1, int(blocked_until - now))
+        if client_ip in _AUTH_BLOCKED_UNTIL:
+            _AUTH_BLOCKED_UNTIL.pop(client_ip, None)
+        return True, 0
+
+
+def _record_auth_failure(client_ip):
+    now = time.monotonic()
+    with _AUTH_RATE_LOCK:
+        attempts = [t for t in _AUTH_FAILURES.get(client_ip, []) if now - t <= _AUTH_WINDOW_SECONDS]
+        attempts.append(now)
+        _AUTH_FAILURES[client_ip] = attempts
+        if len(attempts) >= _AUTH_MAX_FAILURES:
+            _AUTH_BLOCKED_UNTIL[client_ip] = now + _AUTH_LOCKOUT_SECONDS
+            _AUTH_FAILURES.pop(client_ip, None)
+
+
+def _clear_auth_failures(client_ip):
+    with _AUTH_RATE_LOCK:
+        _AUTH_FAILURES.pop(client_ip, None)
+        _AUTH_BLOCKED_UNTIL.pop(client_ip, None)
 
 AGENT_SIGNING_PUBKEY_PEM = """-----BEGIN PUBLIC KEY-----
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7Ogn1Ny3p0UWd9VCYTNHkU6eWZSt
@@ -290,7 +338,7 @@ def get_host_metrics():
     return {
         "agentVersion": AGENT_VERSION,
         "readOnly": READ_ONLY,
-        "execDisabled": DISABLE_EXEC or READ_ONLY,
+        "execDisabled": not EXEC_ENABLED,
         "name": socket.gethostname(),
         "host": socket.gethostname(),
         "osInfo": f"{platform.system()} {platform.release()}",
@@ -1506,13 +1554,34 @@ class AgentHandler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         return hmac.compare_digest(auth, f"Bearer {API_TOKEN}")
 
+    def _require_auth(self):
+        client_ip = self.client_address[0] if self.client_address else "unknown"
+        allowed, retry_after = _check_auth_rate_limit(client_ip)
+        if not allowed:
+            self._audit("auth_rate_limited", f"retry_after={retry_after}s")
+            body = json.dumps({"error": "Too many failed authentication attempts", "retryAfter": retry_after}).encode("utf-8")
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Retry-After", str(retry_after))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+        if not self._authorized():
+            _record_auth_failure(client_ip)
+            self._audit("auth_failed", self.path.split("?", 1)[0])
+            self._send_json(401, {"error": "Unauthorized"})
+            return False
+        _clear_auth_failures(client_ip)
+        return True
+
     def _audit(self, action, target="-"):
         client_ip = self.client_address[0] if self.client_address else "unknown"
-        logger.info("AUDIT client=%s action=%s target=%s", client_ip, action, target)
+        logger.info("AUDIT client=%s action=%s target=%s", client_ip, action, _redact_secrets(target))
 
     def do_GET(self):
-        if not self._authorized():
-            return self._send_json(401, {"error": "Unauthorized"})
+        if not self._require_auth():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -1729,8 +1798,8 @@ class AgentHandler(BaseHTTPRequestHandler):
         return self._send_json(404, {"error": "Not found"})
 
     def do_POST(self):
-        if not self._authorized():
-            return self._send_json(401, {"error": "Unauthorized"})
+        if not self._require_auth():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
@@ -1950,15 +2019,22 @@ class AgentHandler(BaseHTTPRequestHandler):
         m_exec = re.match(r"^/api/services/([^/]+)/exec$", path)
         if m_exec:
             service_id = m_exec.group(1)
-            if DISABLE_EXEC:
+            if not EXEC_ENABLED:
                 self._audit("blocked_exec_disabled", service_id)
-                return self._send_json(403, {"error": "Container shell (exec) is disabled (DISABLE_EXEC=true)"})
+                return self._send_json(403, {"error": "Container shell (exec) is disabled by default (set ALLOW_EXEC=true to enable)"})
             try:
                 validate_service_id(service_id)
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                raw_body = self.rfile.read(min(length, 8192)).decode("utf-8") if length > 0 else "{}"
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or "0")
+                except ValueError:
+                    return self._send_json(400, {"error": "Invalid Content-Length"})
+                if length < 0 or length > 8192:
+                    return self._send_json(400, {"error": "Request body size out of range"})
+                raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
                 payload = json.loads(raw_body or "{}")
-                cmd_str = (payload.get("cmd") or "").strip()
+                if not isinstance(payload, dict):
+                    return self._send_json(400, {"error": "JSON object body required"})
+                cmd_str = str(payload.get("cmd") or "").strip()
                 if not cmd_str:
                     return self._send_json(400, {"error": "Command cannot be empty"})
                 self._audit("docker_exec", f"{service_id}:{cmd_str[:120]}")

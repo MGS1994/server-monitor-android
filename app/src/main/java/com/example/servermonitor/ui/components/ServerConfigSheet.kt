@@ -185,7 +185,14 @@ fun ServerConfigSheet(
                     label = { Text("Server IP or URL") },
                     placeholder = { Text("192.168.1.100:8085 or http://192.168.1.100:8085") },
                     supportingText = {
-                        Text("Entering an IP/URL automatically switches off Demo Mode")
+                        val trimmedUrl = baseUrl.trim().lowercase()
+                        val exposureText = when {
+                            trimmedUrl.isBlank() || useDemoMode -> "Entering an IP/URL automatically switches off Demo Mode"
+                            trimmedUrl.startsWith("https://") -> "Encrypted HTTPS connection"
+                            trimmedUrl.contains("100.") || trimmedUrl.contains(".ts.net") -> "Protected by Tailscale tunnel"
+                            else -> "Cleartext LAN HTTP: Bearer token is unencrypted on Wi-Fi. Prefer HTTPS or Tailscale."
+                        }
+                        Text(exposureText)
                     },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),

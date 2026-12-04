@@ -72,7 +72,7 @@ Read the full **[Privacy Policy](PRIVACY_POLICY.md)**. Before installing, here i
 - **Docker Resources Manager & Prune**: Inspect and delete individual unused **Images**, **Volumes**, and **Networks**, or prune all unused images (`docker image prune -a -f`).
 - **In-App Self-Update Pop-Up & Adaptive App Icon**: Automatically checks GitHub Releases on launch (in the `github` build) and shows a **What's New** pop-up with 1-tap **Download & Install** — plus a Google Play-compliant `play` flavor (`PRIVACY_POLICY.md`).
 - **1-Tap Agent Self-Update**: Detects outdated `server_agent.py` versions and lets you update the server agent in 1 tap (`POST /api/agent/self-update`) with ECDSA SHA-256 signature verification.
-- **Security & Guardrails**: Fail-closed Bearer token auth (`hmac.compare_digest` + startup guard), `systemd` service with `chmod 600` env file, `READ_ONLY=true` / `DISABLE_EXEC=true` / `ALLOW_HOST_SHELL=false` flags, transactional Tar-Slip-safe backup restore, OkHttp LAN/Tailscale-only cleartext enforcement, `EncryptedSharedPreferences` (`AES256_GCM`), and TLS 1.2+ (`TLS_CERT` / `TLS_KEY` or `ENABLE_TLS=true`).
+- **Security & Guardrails**: Fail-closed Bearer token auth (`hmac.compare_digest` + per-IP `429` rate limiting + startup guard), `systemd` service with `chmod 600` env file, `READ_ONLY=true` / `ALLOW_EXEC=false` (opt-in container shell) / `ALLOW_HOST_SHELL=false` flags, transactional Tar-Slip-safe backup restore, secret-redacted audit logs, OkHttp LAN/Tailscale-only cleartext enforcement, `EncryptedSharedPreferences` (`AES256_GCM`), and TLS 1.2+ (`TLS_CERT` / `TLS_KEY` or `ENABLE_TLS=true`). Note: adding a user to the `docker` group grants root-equivalent privileges on the host.
 - **Android Home Screen Widget**: View server status, CPU/RAM, and running container count from your home screen.
 
 ---
@@ -113,7 +113,7 @@ sudo systemctl daemon-reload 2>/dev/null || true
 ## 2. Android App Installation
 
 ### Option A: Install Pre-built APK (or use In-App Updater / Obtainium)
-1. Download `server-monitor-v2.7.1.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
+1. Download `server-monitor-v2.8.0.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
 2. Open it in your phone's **Files** app and allow **Install unknown apps** if prompted.
    - *Upgrading from `v2.1.0` or earlier:* Starting with `v2.2.0`, APKs are signed with a permanent release keystore instead of a debug key, so please **uninstall the older debug build once** before installing `v2.2.0` (all future updates from `v2.2.0+` will install in-place).
    - *Note on Google Play Protect:* Because GitHub APKs are sideloaded outside the Play Store, Android may still show *"Unrecognized developer"*. Tap **More details → Install anyway** (or build directly from source below).

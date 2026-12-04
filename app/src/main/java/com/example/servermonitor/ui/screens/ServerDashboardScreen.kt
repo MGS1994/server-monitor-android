@@ -630,9 +630,11 @@ fun ServerDashboardScreen(
                                     .maxByOrNull { it.cpuPercent + (it.memoryMb / 256f) }
                                 val modeTag = when {
                                     uiState.serverConfig.useDemoMode -> "Demo Mode"
-                                    uiState.serverConfig.connectionMode == ConnectionMode.SSH -> "SSH Mode"
-                                    uiState.serverConfig.normalizedFallbackUrl.isNotBlank() -> "Agent + Failover"
-                                    else -> "Server Agent"
+                                    uiState.serverConfig.connectionMode == ConnectionMode.SSH -> "SSH (TOFU)"
+                                    uiState.serverConfig.normalizedBaseUrl.startsWith("https://", ignoreCase = true) -> "Agent • HTTPS"
+                                    uiState.serverConfig.normalizedBaseUrl.contains("100.") ||
+                                        uiState.serverConfig.normalizedBaseUrl.contains(".ts.net", ignoreCase = true) -> "Agent • Tailscale"
+                                    else -> "Agent • LAN HTTP"
                                 }
                                 ServerOverviewCard(
                                     server = server,

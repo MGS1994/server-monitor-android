@@ -166,6 +166,34 @@ class SecurityRegressionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 server_agent._verify_agent_update_signature(payload + b"# tampered", sig_b64, pubkey_pem=pub_text)
 
+    def test_exec_is_opt_in_by_default(self):
+        self.assertFalse(server_agent.ALLOW_EXEC)
+        self.assertFalse(server_agent.EXEC_ENABLED)
+
+    def test_auth_rate_limiting_locks_out_and_resets(self):
+        ip = "192.168.1.99"
+        other_ip = "192.168.1.100"
+        server_agent._clear_auth_failures(ip)
+        server_agent._clear_auth_failures(other_ip)
+        for _ in range(server_agent._AUTH_MAX_FAILURES):
+            allowed, _ = server_agent._check_auth_rate_limit(ip)
+            self.assertTrue(allowed)
+            server_agent._record_auth_failure(ip)
+        allowed, retry_after = server_agent._check_auth_rate_limit(ip)
+        self.assertFalse(allowed)
+        self.assertGreaterEqual(retry_after, 1)
+        other_allowed, _ = server_agent._check_auth_rate_limit(other_ip)
+        self.assertTrue(other_allowed)
+        server_agent._clear_auth_failures(ip)
+        self.assertTrue(server_agent._check_auth_rate_limit(ip)[0])
+
+    def test_redact_secrets_masks_tokens_and_passwords(self):
+        with mock.patch.object(server_agent, "API_TOKEN", "topsecret123"):
+            redacted = server_agent._redact_secrets("Bearer topsecret123 PASSWORD=hunter2 API_TOKEN=topsecret123")
+            self.assertNotIn("topsecret123", redacted)
+            self.assertNotIn("hunter2", redacted)
+            self.assertIn("[REDACTED]", redacted)
+
 
 if __name__ == "__main__":
     unittest.main()

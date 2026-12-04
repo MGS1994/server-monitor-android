@@ -1,0 +1,3 @@
+- Container shell (`docker exec`) is now opt-in on the agent (`ALLOW_EXEC=true`, default disabled) with an in-app confirmation dialog before running commands.
+- Added per-IP authentication failure rate limiting (`429` cooldown) and secret redaction in agent audit logs.
+- Added connection exposure badge (`SSH (TOFU)`, `Agent • HTTPS`, `Agent • Tailscale`, `Agent • LAN HTTP`) and cleartext HTTP warning in Server Settings.

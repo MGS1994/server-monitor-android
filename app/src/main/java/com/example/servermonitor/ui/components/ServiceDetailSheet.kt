@@ -374,6 +374,7 @@ fun ServiceDetailSheet(
             }
 
             if (service.status == ServiceStatus.RUNNING) {
+                var pendingExecCommand by remember { mutableStateOf<String?>(null) }
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -393,7 +394,7 @@ fun ServiceDetailSheet(
                 }
                 if (execDisabled) {
                     Text(
-                        text = "Container shell is disabled by server (DISABLE_EXEC / READ_ONLY).",
+                        text = "Container shell is disabled by default (set ALLOW_EXEC=true on the agent to enable).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -413,8 +414,7 @@ fun ServiceDetailSheet(
                                 selected = false,
                                 onClick = {
                                     cmdText = quick
-                                    if (quick !in cmdHistory) cmdHistory.add(0, quick)
-                                    onExecCommand(quick)
+                                    pendingExecCommand = quick
                                 },
                                 label = { Text(quick) }
                             )
@@ -438,8 +438,7 @@ fun ServiceDetailSheet(
                             enabled = cmdText.isNotBlank() && !isExecutingCommand,
                             onClick = {
                                 val c = cmdText.trim()
-                                if (c.isNotEmpty() && c !in cmdHistory) cmdHistory.add(0, c)
-                                onExecCommand(c)
+                                if (c.isNotEmpty()) pendingExecCommand = c
                             }
                         ) {
                             if (isExecutingCommand) {
@@ -464,6 +463,30 @@ fun ServiceDetailSheet(
                                 modifier = Modifier.padding(12.dp)
                             )
                         }
+                    }
+                    if (pendingExecCommand != null) {
+                        val confirmCmd = pendingExecCommand!!
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { pendingExecCommand = null },
+                            title = { Text("Run Container Command?") },
+                            text = {
+                                Text("Execute inside ${service.name}:\n\n$confirmCmd")
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    if (confirmCmd !in cmdHistory) cmdHistory.add(0, confirmCmd)
+                                    pendingExecCommand = null
+                                    onExecCommand(confirmCmd)
+                                }) {
+                                    Text("Run")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { pendingExecCommand = null }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
                     }
                 }
             }
