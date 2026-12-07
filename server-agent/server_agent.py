@@ -34,7 +34,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.9.0"
+AGENT_VERSION = "2.10.0"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -1840,6 +1840,55 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 logger.exception("Failed to inspect %s", service_id)
                 return self._send_json(500, {"error": str(e)})
+
+        m_log_stream = re.match(r"^/api/services/([^/]+)/logs/stream$", path)
+        if m_log_stream:
+            service_id = m_log_stream.group(1)
+            qs = parse_qs(parsed.query)
+            try:
+                tail = min(200, max(10, int(qs.get("tail", ["80"])[0])))
+            except ValueError:
+                return self._send_json(400, {"error": "Invalid tail parameter"})
+            try:
+                validate_service_id(service_id)
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    ["docker", "logs", "-f", "--tail", str(tail), service_id],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    payload = json.dumps(_redact_secrets(line.rstrip("\r\n"))).encode("utf-8")
+                    self.wfile.write(b"event: log\ndata: " + payload + b"\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
+            finally:
+                if proc is not None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+            return
 
         m = re.match(r"^/api/services/([^/]+)/logs$", path)
         if m:

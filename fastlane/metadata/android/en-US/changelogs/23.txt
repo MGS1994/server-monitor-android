@@ -1,0 +1,3 @@
+- Added live streaming container logs (`docker logs -f`) via SSE with a Live/Stream toggle in the Logs viewer.
+- Added a first-run Onboarding welcome dialog (Server Agent, Agentless SSH, or Demo Mode).
+- Added optional Material You Dynamic Colors toggle in Settings, predictive-back support, and frosted-bento visual consistency across dialogs.

@@ -45,6 +45,8 @@ interface ServerRepository {
     suspend fun updateServerAgent(): Result<String> =
         Result.failure(UnsupportedOperationException("Not supported"))
     suspend fun fetchServiceLogs(serviceId: String, tail: Int = 150): Result<List<String>>
+    fun streamServiceLogs(serviceId: String, tail: Int = 80): kotlinx.coroutines.flow.Flow<String> =
+        kotlinx.coroutines.flow.emptyFlow()
     suspend fun pruneDockerImages(): Result<String>
     suspend fun fetchDiskCleanupPreview(): Result<com.example.servermonitor.data.model.DiskCleanupPreview> =
         Result.failure(UnsupportedOperationException("Disk cleanup preview not supported"))

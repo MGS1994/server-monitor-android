@@ -66,7 +66,7 @@ Read the full **[Privacy Policy](PRIVACY_POLICY.md)**. Before installing, here i
   - Automatically falls back to **Watchtower one-shot** (`containrrr/watchtower --run-once --cleanup`) for **CasaOS** apps and standalone containers.
 - **Pinned-Tag & `:latest` Update Detection**: Checks both `:latest` manifest digests and newer stable Docker Hub tags for pinned images.
 - **On-Demand Pre-Update Backup & Restore**: Checks `/config` size and free disk space before updating, with **Backup & Update**, **Update Only**, and confirmed **Restore Backup** in the Service Detail sheet.
-- **Interactive Container Shell (`docker exec`) & Terminal Logs**: Run quick commands (`ls -la`, `ps aux`, `df -h`, `env`) with command history chips & Copy output, plus a dark terminal log viewer with search, **Errors & Warnings** filter, **Tail** auto-scroll, **Copy**, **Share**, and color-coded `ERROR`/`WARN` lines.
+- **Interactive Container Shell (`docker exec`) & Live Streaming Logs (`docker logs -f`)**: Run confirmed quick commands (`ls -la`, `ps aux`, `df -h`, `env`) with command history chips & Copy output, plus a dark terminal log viewer with live SSE streaming (`● Live`), search, **Errors & Warnings** filter, **Tail** auto-scroll, **Copy**, **Share**, and color-coded `ERROR`/`WARN` lines.
 - **Per-Service Network I/O & Multi-Drive Disk Bar**: Live RX/TX Mbps speeds (`NetIO`) per container, and combined local physical storage on the main **Disk** row (excluding cloud/FUSE mounts from local %) that expands inline to show every drive.
 - **System & CPU Info + Redesigned Host Tools**: Displays CPU model, core/thread count, architecture, and temperature, alongside Material 3 cards for **Memory & Swap**, **Mounted Drives**, **Tailscale** status/peers, and **Top Processes**.
 - **Docker Resources Manager & Prune**: Inspect and delete individual unused **Images**, **Volumes**, and **Networks**, or prune all unused images (`docker image prune -a -f`).
@@ -113,7 +113,7 @@ sudo systemctl daemon-reload 2>/dev/null || true
 ## 2. Android App Installation
 
 ### Option A: Install Pre-built APK (or use In-App Updater / Obtainium)
-1. Download `server-monitor-v2.9.0.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
+1. Download `server-monitor-v2.10.0.apk` (and optionally `SHA256SUMS.txt` to verify the checksum) from **[Releases](https://github.com/MGS1994/server-monitor-android/releases/latest)** onto your Android phone (or use **Settings → App Updates → Check for Update** in-app, or **Obtainium**).
 2. Open it in your phone's **Files** app and allow **Install unknown apps** if prompted.
    - *Upgrading from `v2.1.0` or earlier:* Starting with `v2.2.0`, APKs are signed with a permanent release keystore instead of a debug key, so please **uninstall the older debug build once** before installing `v2.2.0` (all future updates from `v2.2.0+` will install in-place).
    - *Note on Google Play Protect:* Because GitHub APKs are sideloaded outside the Play Store, Android may still show *"Unrecognized developer"*. Tap **More details → Install anyway** (or build directly from source below).

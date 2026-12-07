@@ -2,6 +2,28 @@
 
 All notable changes to **Server Monitor** are documented here.
 
+## [2.10.0] - 2026-12-07
+### Added
+- **Live Streaming Container Logs (`docker logs -f`)**: New SSE endpoint `GET /api/services/<id>/logs/stream` in `server_agent.py` and a **Stream / ● Live** toggle in `ServiceLogsDialog` for real-time container log tailing.
+- **First-Run Onboarding**: Clean welcome dialog guiding new users to connect via **Server Agent (QR/URL)**, **Agentless SSH (TOFU)**, or **Demo Mode**.
+- **Material You Dynamic Colors & Predictive Back**: Added optional **Dynamic Colors** toggle in Server Settings and enabled `android:enableOnBackInvokedCallback="true"`.
+- **Visual Consistency Pass**: Unified frosted-glass bento containers across Settings & Log dialogs in Light and Dark Mode.
+
+## [2.9.0] - 2026-12-07
+### Added & Fixed
+- **Accurate `24h` & `7d` Network History**: `server_agent.py` now records 60-second RX/TX byte-delta averages and uses SQL `AVG`/`MAX` bucket aggregation instead of stride slicing.
+- **HTTPS Self-Signed TOFU Certificate Pinning**: Added `HttpTlsKeyStore` (`EncryptedSharedPreferences`) and `X509ExtendedTrustManager` TOFU pinning with a **TLS Certificate Changed** warning dialog.
+- **1-Tap Bearer Token Rotation**: Added `POST /api/agent/rotate-token` and **Rotate Agent Bearer Token** in Server Settings.
+
+## [2.8.0] - 2026-12-04
+### Security
+- **Opt-In Container Shell (`ALLOW_EXEC=true`)** with in-app command confirmation dialog.
+- **Per-IP Auth Rate Limiting (`429` cooldown)** and `_redact_secrets()` in agent audit logs.
+- **Connection Exposure Badge & LAN HTTP Warning** (`SSH (TOFU)`, `Agent • HTTPS`, `Agent • Tailscale`, `Agent • LAN HTTP`).
+
+## [2.7.0] - 2026-12-02
+- **Hybrid Services UI**, **fail-closed auth**, **removed debug signing fallback**, **transactional Tar-Slip-safe backup restore**, **ECDSA-signed agent updates**, and **security regression tests**.
+
 ## [2.2.0] - 2026-11-30
 ### Added
 - **Permanent Release Signing + `SHA256SUMS.txt`**: Signed with a dedicated release keystore (no longer debug-signed) with verifiable SHA-256 checksums attached to releases.

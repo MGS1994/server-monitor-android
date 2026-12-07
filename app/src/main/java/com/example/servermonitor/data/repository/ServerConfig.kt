@@ -51,7 +51,9 @@ data class ServerConfig(
     val sshPassphrase: String = "",
     val wolMac: String = "",
     val wolBroadcast: String = "255.255.255.255",
-    val biometricSafeMode: Boolean = false
+    val biometricSafeMode: Boolean = false,
+    val dynamicColorsEnabled: Boolean = false,
+    val hasCompletedOnboarding: Boolean = false
 ) {
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
@@ -155,8 +157,12 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             ConnectionMode.valueOf(modeName ?: ConnectionMode.AGENT.name)
         }.getOrDefault(ConnectionMode.AGENT)
 
+        val loadedBaseUrl = source.getString(KEY_BASE_URL, "") ?: ""
+        val loadedSshHost = source.getString(KEY_SSH_HOST, "") ?: ""
+        val alreadyConfigured = loadedBaseUrl.isNotBlank() || loadedSshHost.isNotBlank() || profiles.isNotEmpty()
+
         return ServerConfig(
-            baseUrl = source.getString(KEY_BASE_URL, "") ?: "",
+            baseUrl = loadedBaseUrl,
             fallbackUrl = source.getString(KEY_FALLBACK_URL, "") ?: "",
             authToken = source.getString(KEY_AUTH_TOKEN, "") ?: "",
             useDemoMode = source.getBoolean(KEY_DEMO_MODE, true),
@@ -167,7 +173,7 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             pinnedServiceIds = pinnedIds,
             sortOrder = sortOrder,
             connectionMode = connectionMode,
-            sshHost = source.getString(KEY_SSH_HOST, "") ?: "",
+            sshHost = loadedSshHost,
             sshPort = source.getInt(KEY_SSH_PORT, 22).coerceIn(1, 65535),
             sshUser = source.getString(KEY_SSH_USER, "mgs") ?: "mgs",
             sshPassword = source.getString(KEY_SSH_PASSWORD, "") ?: "",
@@ -175,7 +181,9 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             sshPassphrase = source.getString(KEY_SSH_PASSPHRASE, "") ?: "",
             wolMac = source.getString(KEY_WOL_MAC, "") ?: "",
             wolBroadcast = source.getString(KEY_WOL_BROADCAST, "255.255.255.255") ?: "255.255.255.255",
-            biometricSafeMode = source.getBoolean(KEY_BIOMETRIC_SAFE_MODE, false)
+            biometricSafeMode = source.getBoolean(KEY_BIOMETRIC_SAFE_MODE, false),
+            dynamicColorsEnabled = source.getBoolean(KEY_DYNAMIC_COLORS, false),
+            hasCompletedOnboarding = source.getBoolean(KEY_ONBOARDING_DONE, alreadyConfigured)
         )
     }
 
@@ -216,6 +224,8 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
             .putString(KEY_WOL_MAC, config.wolMac.trim())
             .putString(KEY_WOL_BROADCAST, config.wolBroadcast.trim().ifBlank { "255.255.255.255" })
             .putBoolean(KEY_BIOMETRIC_SAFE_MODE, config.biometricSafeMode)
+            .putBoolean(KEY_DYNAMIC_COLORS, config.dynamicColorsEnabled)
+            .putBoolean(KEY_ONBOARDING_DONE, config.hasCompletedOnboarding)
             .apply()
     }
 
@@ -242,6 +252,8 @@ class SharedPrefsServerConfigStore(context: Context) : ServerConfigStore {
         const val KEY_WOL_MAC = "wol_mac"
         const val KEY_WOL_BROADCAST = "wol_broadcast"
         const val KEY_BIOMETRIC_SAFE_MODE = "biometric_safe_mode"
+        const val KEY_DYNAMIC_COLORS = "dynamic_colors_enabled"
+        const val KEY_ONBOARDING_DONE = "has_completed_onboarding"
     }
 }
 

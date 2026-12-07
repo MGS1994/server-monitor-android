@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.servermonitor.ui.ServerMonitorViewModel
 import com.example.servermonitor.ui.screens.ServerDashboardScreen
@@ -43,10 +44,11 @@ class MainActivity : FragmentActivity() {
         ) ?: 0
 
         setContent {
-            ServerMonitorTheme {
-                val vm: ServerMonitorViewModel = viewModel(
-                    factory = ServerMonitorViewModel.factory(applicationContext)
-                )
+            val vm: ServerMonitorViewModel = viewModel(
+                factory = ServerMonitorViewModel.factory(applicationContext)
+            )
+            val uiState = vm.uiState.collectAsStateWithLifecycle().value
+            ServerMonitorTheme(dynamicColor = uiState.serverConfig.dynamicColorsEnabled) {
                 ServerDashboardScreen(viewModel = vm, initialTab = initialTab)
             }
         }

@@ -1378,12 +1378,19 @@ fun ServerDashboardScreen(
     }
 
     uiState.logsServiceName?.let { serviceName ->
+        val isDockerLog = uiState.logsServiceId?.startsWith("systemd:") == false
+        val canStream = isDockerLog &&
+            !uiState.serverConfig.useDemoMode &&
+            uiState.serverConfig.connectionMode == ConnectionMode.AGENT
         ServiceLogsDialog(
             serviceName = serviceName,
             logs = uiState.fullLogs,
             isLoading = uiState.isLoadingLogs,
             onRefresh = viewModel::refreshFullLogs,
-            onDismiss = viewModel::dismissFullLogs
+            onDismiss = viewModel::dismissFullLogs,
+            isStreaming = uiState.isStreamingLogs,
+            canStream = canStream,
+            onToggleStream = viewModel::toggleLogStream
         )
     }
 
@@ -1394,6 +1401,67 @@ fun ServerDashboardScreen(
             onSave = viewModel::saveServerConfig,
             onRotateToken = viewModel::rotateAgentToken,
             isRotatingToken = uiState.isRotatingToken
+        )
+    }
+
+    if (!uiState.serverConfig.hasCompletedOnboarding && !uiState.showConfigSheet) {
+        AlertDialog(
+            onDismissRequest = {
+                viewModel.completeOnboarding(openConfig = false, mode = ConnectionMode.AGENT)
+            },
+            title = { Text("Welcome to Server Monitor") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Choose how you want to connect to your Linux / Docker homelab (zero telemetry, all credentials stay encrypted on-device):",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                viewModel.completeOnboarding(openConfig = true, mode = ConnectionMode.AGENT)
+                            }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Server Agent (Recommended)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Real-time SSE, 1h/24h/7d history, backups & QR onboarding", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Surface(
+                        color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                viewModel.completeOnboarding(openConfig = true, mode = ConnectionMode.SSH)
+                            }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Agentless SSH (TOFU)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Connect over SSH with password or Ed25519/RSA key", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.completeOnboarding(openConfig = false, mode = ConnectionMode.AGENT)
+                }) {
+                    Text("Try Demo Mode")
+                }
+            }
         )
     }
 

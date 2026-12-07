@@ -413,6 +413,38 @@ class HttpServerRepository(
         }
     }
 
+    override fun streamServiceLogs(serviceId: String, tail: Int): Flow<String> = callbackFlow {
+        val targetBase = activeBaseUrl.ifBlank { baseUrl }
+        val reqBuilder = Request.Builder()
+            .url("$targetBase/api/services/$serviceId/logs/stream?tail=$tail")
+            .header("Accept", "text/event-stream")
+        if (authToken.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $authToken")
+        }
+        val es = EventSources.createFactory(sseClient).newEventSource(
+            reqBuilder.build(),
+            object : EventSourceListener() {
+                override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                    if (type == "log" || type == null) {
+                        val line = runCatching {
+                            org.json.JSONTokener(data).nextValue()?.toString() ?: data
+                        }.getOrDefault(data)
+                        trySend(line)
+                    }
+                }
+
+                override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                    close(t)
+                }
+
+                override fun onClosed(eventSource: EventSource) {
+                    close()
+                }
+            }
+        )
+        awaitClose { es.cancel() }
+    }
+
     override suspend fun pruneDockerImages(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val json = requestJson("POST", "$baseUrl/api/docker/prune", readTimeoutSec = 60)

@@ -61,6 +61,7 @@ data class ServerMonitorUiState(
     val logsServiceId: String? = null,
     val fullLogs: List<String> = emptyList(),
     val isLoadingLogs: Boolean = false,
+    val isStreamingLogs: Boolean = false,
     val activeAlertBanner: String? = null,
     val cpuHistory: List<Float> = emptyList(),
     val memoryHistory: List<Float> = emptyList(),
@@ -221,6 +222,7 @@ class ServerMonitorViewModel(
     private var lastWidgetSyncMs = 0L
     private var lastLocalHistorySaveMs = 0L
     private var reconnectBackoffMs = autoRefreshIntervalMs.coerceAtLeast(2_000L)
+    private var logStreamJob: Job? = null
     private var streamJob: Job? = null
     private var isScrolling = false
     private var pendingSnapshot: ServerSnapshot? = null
@@ -629,6 +631,22 @@ class ServerMonitorViewModel(
         _uiState.update { it.copy(pendingCascadeRestartServiceId = null, pendingCascadeDependents = emptyList()) }
     }
 
+    fun completeOnboarding(openConfig: Boolean, mode: com.example.servermonitor.data.repository.ConnectionMode) {
+        val updated = currentConfig.copy(
+            hasCompletedOnboarding = true,
+            connectionMode = mode,
+            useDemoMode = !openConfig
+        )
+        configStore?.save(updated)
+        currentConfig = updated
+        _uiState.update {
+            it.copy(
+                serverConfig = updated,
+                showConfigSheet = openConfig
+            )
+        }
+    }
+
     fun toggleComposeGrouping() {
         _uiState.update { it.copy(groupByCompose = !it.groupByCompose) }
     }
@@ -914,8 +932,43 @@ class ServerMonitorViewModel(
         }
     }
 
+    fun toggleLogStream() {
+        val serviceId = _uiState.value.logsServiceId ?: return
+        if (serviceId.startsWith("systemd:")) return
+        if (_uiState.value.isStreamingLogs) {
+            logStreamJob?.cancel()
+            logStreamJob = null
+            _uiState.update { it.copy(isStreamingLogs = false) }
+            return
+        }
+        logStreamJob?.cancel()
+        _uiState.update { it.copy(isStreamingLogs = true, isLoadingLogs = false, fullLogs = emptyList()) }
+        logStreamJob = viewModelScope.launch {
+            try {
+                repository.streamServiceLogs(serviceId, tail = 80)
+                    .collect { line: String ->
+                        _uiState.update { state ->
+                            val next = (state.fullLogs + line).takeLast(500)
+                            state.copy(fullLogs = next)
+                        }
+                    }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isStreamingLogs = false) }
+            }
+        }
+    }
+
     fun dismissFullLogs() {
-        _uiState.update { it.copy(logsServiceId = null, fullLogs = emptyList(), isLoadingLogs = false) }
+        logStreamJob?.cancel()
+        logStreamJob = null
+        _uiState.update {
+            it.copy(
+                logsServiceId = null,
+                fullLogs = emptyList(),
+                isLoadingLogs = false,
+                isStreamingLogs = false
+            )
+        }
     }
 
     fun pruneDockerImages() {

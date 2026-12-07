@@ -77,6 +77,7 @@ fun ServerConfigSheet(
     var wolMac by remember(currentConfig) { mutableStateOf(currentConfig.wolMac) }
     var wolBroadcast by remember(currentConfig) { mutableStateOf(currentConfig.wolBroadcast) }
     var biometricSafeMode by remember(currentConfig) { mutableStateOf(currentConfig.biometricSafeMode) }
+    var dynamicColorsEnabled by remember(currentConfig) { mutableStateOf(currentConfig.dynamicColorsEnabled) }
     var showImportDialog by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
     var qrStatus by remember { mutableStateOf<String?>(null) }
@@ -517,7 +518,9 @@ fun ServerConfigSheet(
                                 sshPassphrase = sshPassphrase,
                                 wolMac = wolMac.trim(),
                                 wolBroadcast = wolBroadcast.trim().ifBlank { "255.255.255.255" },
-                                biometricSafeMode = biometricSafeMode
+                                biometricSafeMode = biometricSafeMode,
+                                dynamicColorsEnabled = dynamicColorsEnabled,
+                                hasCompletedOnboarding = true
                             )
                         )
                     },
@@ -554,23 +557,56 @@ fun ServerConfigSheet(
                     modifier = Modifier.weight(1f)
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                ),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Biometric Lock for Safe Mode", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Require fingerprint/PIN before Remove, Restore, or Cleanup",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Biometric Lock for Safe Mode", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Require fingerprint/PIN before Remove, Restore, or Cleanup",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = biometricSafeMode,
+                            onCheckedChange = { biometricSafeMode = it }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Dynamic Colors (Material You)", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Adapt theme accents to your Android wallpaper",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = dynamicColorsEnabled,
+                            onCheckedChange = { dynamicColorsEnabled = it }
+                        )
+                    }
                 }
-                Switch(
-                    checked = biometricSafeMode,
-                    onCheckedChange = { biometricSafeMode = it }
-                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(

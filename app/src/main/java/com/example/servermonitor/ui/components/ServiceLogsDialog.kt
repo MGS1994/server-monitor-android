@@ -51,7 +51,10 @@ fun ServiceLogsDialog(
     logs: List<String>,
     isLoading: Boolean,
     onRefresh: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isStreaming: Boolean = false,
+    canStream: Boolean = false,
+    onToggleStream: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     var errorsOnly by remember { mutableStateOf(false) }
@@ -146,6 +149,13 @@ fun ServiceLogsDialog(
                         onClick = { liveTail = !liveTail },
                         label = { Text("Tail") }
                     )
+                    if (canStream) {
+                        FilterChip(
+                            selected = isStreaming,
+                            onClick = onToggleStream,
+                            label = { Text(if (isStreaming) "● Live" else "Stream") }
+                        )
+                    }
                     TextButton(
                         enabled = filteredLogs.isNotEmpty(),
                         onClick = { clipboard.setText(AnnotatedString(filteredLogs.joinToString("\n"))) }
