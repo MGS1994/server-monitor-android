@@ -59,7 +59,8 @@ class ServerMonitorWidgetProvider : AppWidgetProvider() {
                         cfg.normalizedBaseUrl.isNotBlank() -> HttpServerRepository(
                             cfg.normalizedBaseUrl,
                             cfg.authToken,
-                            cfg.normalizedFallbackUrl
+                            cfg.normalizedFallbackUrl,
+                            com.example.servermonitor.data.repository.HttpTlsKeyStore(context.applicationContext)
                         )
                         else -> FakeServerRepository(simulatedLatencyMs = 0L)
                     }

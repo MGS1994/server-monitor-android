@@ -29,29 +29,100 @@ import okhttp3.sse.EventSources
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.Socket
+import java.security.KeyStore
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509ExtendedTrustManager
+import javax.net.ssl.X509TrustManager
 
 class HttpServerRepository(
     private val baseUrl: String,
     private val authToken: String = "",
-    private val fallbackBaseUrl: String = ""
+    private val fallbackBaseUrl: String = "",
+    private val tlsKeyStore: HttpTlsKeyStore? = null
 ) : ServerRepository {
 
     @Volatile
     private var activeBaseUrl: String = baseUrl
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(if (fallbackBaseUrl.isNotBlank()) 1500 else 8000, TimeUnit.MILLISECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .addInterceptor { chain ->
-            val req = chain.request()
-            if (!req.isHttps && !isPrivateOrLocalCleartextAllowed(req.url.host)) {
-                throw IOException("Cleartext HTTP is restricted to LAN/Tailscale hosts (${req.url.host}). Use HTTPS for public domains.")
+    private val client: OkHttpClient = buildHttpClient()
+
+    private fun buildHttpClient(): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(if (fallbackBaseUrl.isNotBlank()) 1500 else 8000, TimeUnit.MILLISECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (!req.isHttps && !isPrivateOrLocalCleartextAllowed(req.url.host)) {
+                    throw IOException("Cleartext HTTP is restricted to LAN/Tailscale hosts (${req.url.host}). Use HTTPS for public domains.")
+                }
+                chain.proceed(req)
             }
-            chain.proceed(req)
+
+        if (tlsKeyStore != null) {
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(null as KeyStore?)
+            }
+            val systemTm = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+            val tofuTm = object : X509ExtendedTrustManager() {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) =
+                    systemTm.checkClientTrusted(chain, authType)
+
+                override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String, socket: Socket) =
+                    systemTm.checkClientTrusted(chain, authType)
+
+                override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String, engine: SSLEngine) =
+                    systemTm.checkClientTrusted(chain, authType)
+
+                override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) =
+                    systemTm.checkServerTrusted(chain, authType)
+
+                override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String, socket: Socket) {
+                    try {
+                        systemTm.checkServerTrusted(chain, authType)
+                    } catch (e: CertificateException) {
+                        val cert = chain.firstOrNull() ?: throw e
+                        val sslSock = socket as? SSLSocket
+                        val host = sslSock?.handshakeSession?.peerHost ?: socket.inetAddress?.hostAddress ?: "unknown"
+                        val port = sslSock?.port ?: socket.port
+                        tlsKeyStore.verifyOrTrust("$host:$port", cert)
+                    }
+                }
+
+                override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String, engine: SSLEngine) {
+                    try {
+                        systemTm.checkServerTrusted(chain, authType)
+                    } catch (e: CertificateException) {
+                        val cert = chain.firstOrNull() ?: throw e
+                        val host = engine.handshakeSession?.peerHost ?: engine.peerHost ?: "unknown"
+                        val port = engine.peerPort
+                        tlsKeyStore.verifyOrTrust("$host:$port", cert)
+                    }
+                }
+
+                override fun getAcceptedIssuers(): Array<X509Certificate> = systemTm.acceptedIssuers
+            }
+            val sslCtx = SSLContext.getInstance("TLS").apply {
+                init(null, arrayOf(tofuTm), null)
+            }
+            val defaultVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+            builder.sslSocketFactory(sslCtx.socketFactory, tofuTm)
+            builder.hostnameVerifier(HostnameVerifier { hostname, session ->
+                defaultVerifier.verify(hostname, session) ||
+                    tlsKeyStore.isTrusted("$hostname:${session.peerPort}")
+            })
         }
-        .build()
+        return builder.build()
+    }
 
     companion object {
         fun isPrivateOrLocalCleartextAllowed(rawHost: String): Boolean {
@@ -318,6 +389,15 @@ class HttpServerRepository(
         runCatching {
             val json = requestJson("POST", "$baseUrl/api/agent/self-update", readTimeoutSec = 30)
             json.optString("message", "Agent updated. Restarting...")
+        }
+    }
+
+    override suspend fun rotateAgentToken(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("POST", "$baseUrl/api/agent/rotate-token")
+            val newToken = json.optString("token", "").trim()
+            if (newToken.isBlank()) throw IOException("Server returned an empty token")
+            newToken
         }
     }
 

@@ -54,7 +54,9 @@ import kotlinx.coroutines.launch
 fun ServerConfigSheet(
     currentConfig: ServerConfig,
     onDismiss: () -> Unit,
-    onSave: (ServerConfig) -> Unit
+    onSave: (ServerConfig) -> Unit,
+    onRotateToken: (() -> Unit)? = null,
+    isRotatingToken: Boolean = false
 ) {
     var baseUrl by remember(currentConfig) { mutableStateOf(currentConfig.baseUrl) }
     var fallbackUrl by remember(currentConfig) { mutableStateOf(currentConfig.fallbackUrl) }
@@ -210,6 +212,41 @@ fun ServerConfigSheet(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (onRotateToken != null && !useDemoMode && baseUrl.isNotBlank()) {
+                    var showRotateConfirm by remember { mutableStateOf(false) }
+                    OutlinedButton(
+                        onClick = { showRotateConfirm = true },
+                        enabled = !isRotatingToken,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isRotatingToken) {
+                            CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp), strokeWidth = 2.dp)
+                        }
+                        Text(if (isRotatingToken) "Rotating Token..." else "Rotate Agent Bearer Token")
+                    }
+                    if (showRotateConfirm) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showRotateConfirm = false },
+                            title = { Text("Rotate Bearer Token?") },
+                            text = {
+                                Text("Generates a new 32-character token on the server and updates this device's saved token. Any other devices using the old token will need the new one.")
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    showRotateConfirm = false
+                                    onRotateToken()
+                                }) {
+                                    Text("Rotate")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showRotateConfirm = false }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
+                    }
+                }
 
                 val trimmedFallback = fallbackUrl.trim()
                 val fallbackInvalid = trimmedFallback.isNotEmpty() &&

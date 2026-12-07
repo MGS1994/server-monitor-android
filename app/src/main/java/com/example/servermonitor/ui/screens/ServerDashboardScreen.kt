@@ -1347,6 +1347,36 @@ fun ServerDashboardScreen(
         )
     }
 
+    uiState.pendingTlsCertChange?.let { mismatch ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissTlsCertChange,
+            title = { Text("TLS Certificate Changed") },
+            text = {
+                Text(
+                    "The HTTPS certificate for ${mismatch.hostPort} does not match the previously trusted fingerprint.\n\n" +
+                        "Expected: ${mismatch.expectedFingerprint}\n" +
+                        "Actual: ${mismatch.actualFingerprint}\n\n" +
+                        "If you regenerated the server's self-signed TLS cert, tap Trust New Certificate."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::trustChangedTlsCert,
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Trust New Certificate")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissTlsCertChange) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     uiState.logsServiceName?.let { serviceName ->
         ServiceLogsDialog(
             serviceName = serviceName,
@@ -1361,7 +1391,9 @@ fun ServerDashboardScreen(
         ServerConfigSheet(
             currentConfig = uiState.serverConfig,
             onDismiss = viewModel::dismissConfigSheet,
-            onSave = viewModel::saveServerConfig
+            onSave = viewModel::saveServerConfig,
+            onRotateToken = viewModel::rotateAgentToken,
+            isRotatingToken = uiState.isRotatingToken
         )
     }
 

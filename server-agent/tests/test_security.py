@@ -194,6 +194,45 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertNotIn("hunter2", redacted)
             self.assertIn("[REDACTED]", redacted)
 
+    def test_network_history_24h_7d_bucket_aggregation(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "history.db")
+            with mock.patch.object(server_agent, "_HISTORY_DB_PATH", db_path):
+                server_agent._init_history_db()
+                now_ms = int(server_agent.time.time() * 1000)
+                with server_agent.sqlite3.connect(db_path) as conn:
+                    # Insert 8 minutes of samples in the same 7d bucket (~56m bucket)
+                    # where one minute has a 100 Mbps burst and others are 0 Mbps
+                    for i in range(8):
+                        ts = now_ms - ((10 - i) * 60_000)
+                        net_in = 100.0 if i == 3 else 0.0
+                        net_out = 40.0 if i == 3 else 0.0
+                        conn.execute(
+                            "INSERT INTO metrics_history (ts_ms, cpu, mem, disk, net_in, net_out) VALUES (?, ?, ?, ?, ?, ?)",
+                            (ts, 20.0, 50.0, 40.0, net_in, net_out),
+                        )
+                    conn.commit()
+                samples_7d = server_agent.get_history_samples("7d")
+                self.assertGreaterEqual(len(samples_7d), 1)
+                self.assertTrue(any(s["netIn"] > 0.0 for s in samples_7d))
+                self.assertTrue(any(s["netInPeak"] == 100.0 for s in samples_7d))
+                self.assertTrue(any(s["netOutPeak"] == 40.0 for s in samples_7d))
+
+    def test_rotate_agent_token_updates_env_and_memory(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = os.path.join(tmpdir, "agent.env")
+            with open(env_path, "w", encoding="utf-8") as f:
+                f.write("HOST=127.0.0.1\nPORT=8085\nAPI_TOKEN=oldtoken123\n")
+            with mock.patch.object(server_agent, "API_TOKEN", "oldtoken123"):
+                new_tok = server_agent._rotate_agent_token(env_file_path=env_path)
+                self.assertEqual(len(new_tok), 32)
+                self.assertNotEqual(new_tok, "oldtoken123")
+                self.assertEqual(server_agent.API_TOKEN, new_tok)
+                with open(env_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+                self.assertIn(f"API_TOKEN={new_tok}", content)
+                self.assertNotIn("oldtoken123", content)
+
 
 if __name__ == "__main__":
     unittest.main()

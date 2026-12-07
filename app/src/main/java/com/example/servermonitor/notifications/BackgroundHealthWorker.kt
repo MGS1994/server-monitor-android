@@ -117,7 +117,8 @@ class BackgroundHealthWorker(
                 val repo = HttpServerRepository(
                     baseUrl = primaryUrl,
                     authToken = profile.authToken,
-                    fallbackBaseUrl = fallbackUrl
+                    fallbackBaseUrl = fallbackUrl,
+                    tlsKeyStore = com.example.servermonitor.data.repository.HttpTlsKeyStore(applicationContext)
                 )
                 val snap = repo.fetchSnapshot().getOrNull() ?: continue
                 snapshots += (profile.id to snap)

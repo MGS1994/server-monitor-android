@@ -64,6 +64,8 @@ interface ServerRepository {
         Result.failure(UnsupportedOperationException("Systemd logs not supported"))
     suspend fun runHostQuickCommand(command: String): Result<com.example.servermonitor.data.model.ExecResult> =
         Result.failure(UnsupportedOperationException("Host quick command not supported"))
+    suspend fun rotateAgentToken(): Result<String> =
+        Result.failure(UnsupportedOperationException("Token rotation requires Server Agent mode"))
     suspend fun fetchHostProcesses(): Result<List<HostProcess>>
     suspend fun fetchHostTools(): Result<HostToolsInfo>
     suspend fun inspectService(serviceId: String): Result<ContainerInspectInfo>

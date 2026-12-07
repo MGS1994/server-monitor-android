@@ -20,6 +20,7 @@ import pathlib
 import platform
 import py_compile
 import re
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -33,7 +34,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.8.0"
+AGENT_VERSION = "2.9.0"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -687,8 +688,11 @@ def _init_history_db():
         conn.commit()
 
 
+_prev_history_net_bytes = None
+
+
 def _record_history_sample(server_metrics):
-    global _last_history_record_ts
+    global _last_history_record_ts, _prev_history_net_bytes
     now = time.time()
     if now - _last_history_record_ts < 60.0:
         return
@@ -698,6 +702,21 @@ def _record_history_sample(server_metrics):
     mem_pct = round((float(server_metrics.get("memoryUsedGb", 0.0)) / mem_total) * 100.0, 1)
     disk_total = max(0.01, float(server_metrics.get("diskTotalGb", 1.0)))
     disk_pct = round((float(server_metrics.get("diskUsedGb", 0.0)) / disk_total) * 100.0, 1)
+
+    net_in_avg = float(server_metrics.get("networkInMbps", 0.0))
+    net_out_avg = float(server_metrics.get("networkOutMbps", 0.0))
+    try:
+        rx_now, tx_now = _read_net_bytes()
+        if _prev_history_net_bytes is not None:
+            prev_t, prev_rx, prev_tx = _prev_history_net_bytes
+            dt = now - prev_t
+            if dt >= 1.0:
+                net_in_avg = round((max(0, rx_now - prev_rx) * 8.0) / (dt * 1_000_000.0), 2)
+                net_out_avg = round((max(0, tx_now - prev_tx) * 8.0) / (dt * 1_000_000.0), 2)
+        _prev_history_net_bytes = (now, rx_now, tx_now)
+    except Exception:
+        pass
+
     cutoff_ms = ts_ms - (7 * 86400 * 1000)
     try:
         with _history_lock:
@@ -709,8 +728,8 @@ def _record_history_sample(server_metrics):
                         float(server_metrics.get("cpuUsagePercent", 0.0)),
                         mem_pct,
                         disk_pct,
-                        float(server_metrics.get("networkInMbps", 0.0)),
-                        float(server_metrics.get("networkOutMbps", 0.0)),
+                        net_in_avg,
+                        net_out_avg,
                     ),
                 )
                 conn.execute("DELETE FROM metrics_history WHERE ts_ms < ?", (cutoff_ms,))
@@ -727,16 +746,24 @@ def get_history_samples(range_key):
         "7d": 7 * 24 * 3600 * 1000,
     }.get(range_key, 3600 * 1000)
     since_ms = now_ms - window_ms
+    bucket_ms = max(60_000, window_ms // 180)
     with _history_lock:
         with sqlite3.connect(_HISTORY_DB_PATH) as conn:
-            rows = conn.execute(
-                "SELECT ts_ms, cpu, mem, disk, net_in, net_out FROM metrics_history WHERE ts_ms >= ? ORDER BY ts_ms ASC",
-                (since_ms,),
-            ).fetchall()
+            if range_key == "1h":
+                rows = conn.execute(
+                    "SELECT ts_ms, cpu, mem, disk, net_in, net_out, net_in, net_out "
+                    "FROM metrics_history WHERE ts_ms >= ? ORDER BY ts_ms ASC",
+                    (since_ms,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT MAX(ts_ms), ROUND(AVG(cpu), 1), ROUND(AVG(mem), 1), ROUND(AVG(disk), 1), "
+                    "ROUND(AVG(net_in), 2), ROUND(AVG(net_out), 2), ROUND(MAX(net_in), 2), ROUND(MAX(net_out), 2) "
+                    "FROM metrics_history WHERE ts_ms >= ? "
+                    "GROUP BY (ts_ms / ?) ORDER BY 1 ASC",
+                    (since_ms, bucket_ms),
+                ).fetchall()
 
-    # Downsample to at most 180 points for smooth mobile rendering
-    step = max(1, len(rows) // 180)
-    sampled = rows[::step]
     return [
         {
             "ts": r[0],
@@ -745,8 +772,10 @@ def get_history_samples(range_key):
             "disk": r[3],
             "netIn": r[4],
             "netOut": r[5],
+            "netInPeak": r[6],
+            "netOutPeak": r[7],
         }
-        for r in sampled
+        for r in rows
     ]
 
 
@@ -954,6 +983,39 @@ def _restore_service_backup(service_id):
         if stopped:
             run_cmd(["docker", "start", service_id], timeout=30)
         raise
+
+
+def _rotate_agent_token(env_file_path=None):
+    global API_TOKEN
+    target_env = env_file_path or os.environ.get("AGENT_ENV_FILE", "/etc/server-monitor/agent.env")
+    if not os.path.isfile(target_env):
+        raise FileNotFoundError(f"Agent env file not found: {target_env}")
+    with open(target_env, "r", encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    new_token = secrets.token_hex(16)
+    updated_lines = []
+    replaced = False
+    for line in lines:
+        if line.startswith("API_TOKEN="):
+            updated_lines.append(f"API_TOKEN={new_token}")
+            replaced = True
+        else:
+            updated_lines.append(line)
+    if not replaced:
+        updated_lines.append(f"API_TOKEN={new_token}")
+    new_content = "\n".join(updated_lines) + "\n"
+    tmp_env = f"{target_env}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_env, "w", encoding="utf-8") as f:
+            f.write(new_content)
+        os.chmod(tmp_env, 0o600)
+        os.replace(tmp_env, target_env)
+    except Exception:
+        if os.path.exists(tmp_env):
+            os.remove(tmp_env)
+        raise
+    API_TOKEN = new_token
+    return new_token
 
 
 def _verify_agent_update_signature(code_bytes, sig_b64_bytes, pubkey_pem=AGENT_SIGNING_PUBKEY_PEM):
@@ -1807,6 +1869,18 @@ class AgentHandler(BaseHTTPRequestHandler):
         if READ_ONLY:
             self._audit("blocked_read_only", path)
             return self._send_json(403, {"error": "Agent is running in READ_ONLY mode"})
+
+        if path == "/api/agent/rotate-token":
+            try:
+                self._audit("agent_rotate_token", "API_TOKEN")
+                new_token = _rotate_agent_token()
+                return self._send_json(200, {"token": new_token, "message": "Bearer token rotated"})
+            except PermissionError:
+                return self._send_json(403, {"error": "Permission denied writing /etc/server-monitor/agent.env. Rotate manually or grant write permission."})
+            except FileNotFoundError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": f"Token rotation failed: {e}"})
 
         if path == "/api/agent/self-update":
             try:

@@ -1,0 +1,3 @@
+- Fixed 24h & 7d network RX/TX history accuracy with 60-second byte-delta averaging and SQL AVG/MAX bucket downsampling.
+- Added HTTPS self-signed Trust-On-First-Use (TOFU) certificate pinning in EncryptedSharedPreferences with a cert-change verification dialog.
+- Added 1-tap Agent Bearer Token rotation in Server Settings (updating the agent env file and saved token atomically).

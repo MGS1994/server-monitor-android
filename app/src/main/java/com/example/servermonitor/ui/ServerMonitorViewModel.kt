@@ -103,6 +103,8 @@ data class ServerMonitorUiState(
     val incidents: List<com.example.servermonitor.data.local.IncidentEntity> = emptyList(),
     val pendingDangerousAction: DangerousActionPreview? = null,
     val pendingSshHostKeyChange: com.example.servermonitor.data.repository.SshHostKeyMismatchException? = null,
+    val pendingTlsCertChange: com.example.servermonitor.data.repository.TofuTlsMismatchException? = null,
+    val isRotatingToken: Boolean = false,
     val smartDrives: List<com.example.servermonitor.data.model.SmartDriveInfo> = emptyList(),
     val systemdUnits: List<com.example.servermonitor.data.model.SystemdUnitInfo> = emptyList(),
     val quickHostOutput: String? = null,
@@ -206,7 +208,8 @@ class ServerMonitorViewModel(
         } else if (cfg.normalizedBaseUrl.isBlank()) {
             FakeServerRepository()
         } else {
-            HttpServerRepository(cfg.normalizedBaseUrl, cfg.authToken, cfg.normalizedFallbackUrl)
+            val tlsStore = appContext?.let { com.example.servermonitor.data.repository.HttpTlsKeyStore(it) }
+            HttpServerRepository(cfg.normalizedBaseUrl, cfg.authToken, cfg.normalizedFallbackUrl, tlsStore)
         }
     }
 ) : ViewModel() {
@@ -402,9 +405,21 @@ class ServerMonitorViewModel(
         else -> currentConfig.normalizedBaseUrl
     }
 
+    private fun findTlsMismatch(err: Throwable?): com.example.servermonitor.data.repository.TofuTlsMismatchException? {
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is com.example.servermonitor.data.repository.TofuTlsMismatchException) return cur
+            cur = cur.cause
+            depth++
+        }
+        return null
+    }
+
     private fun applySnapshotFailure(err: Throwable, silent: Boolean) {
         reconnectBackoffMs = (reconnectBackoffMs * 2).coerceAtMost(60_000L)
         val tofuErr = err as? com.example.servermonitor.data.repository.SshHostKeyMismatchException
+        val tlsErr = findTlsMismatch(err)
         val message = err.message ?: "Failed to connect to server"
         _uiState.update {
             it.copy(
@@ -412,6 +427,7 @@ class ServerMonitorViewModel(
                 isRefreshing = false,
                 connectionError = message,
                 pendingSshHostKeyChange = tofuErr ?: it.pendingSshHostKeyChange,
+                pendingTlsCertChange = tlsErr ?: it.pendingTlsCertChange,
                 snackbarMessage = if (silent) it.snackbarMessage else message
             )
         }
@@ -1211,6 +1227,48 @@ class ServerMonitorViewModel(
 
     fun dismissSshHostKeyChange() {
         _uiState.update { it.copy(pendingSshHostKeyChange = null) }
+    }
+
+    fun trustChangedTlsCert() {
+        val mismatch = _uiState.value.pendingTlsCertChange ?: return
+        val ctx = appContext ?: return
+        com.example.servermonitor.data.repository.HttpTlsKeyStore(ctx)
+            .trustCert(mismatch.hostPort, mismatch.actualFingerprint)
+        _uiState.update { it.copy(pendingTlsCertChange = null, connectionError = null) }
+        refresh()
+    }
+
+    fun dismissTlsCertChange() {
+        _uiState.update { it.copy(pendingTlsCertChange = null) }
+    }
+
+    fun rotateAgentToken() {
+        if (_uiState.value.isRotatingToken) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRotatingToken = true) }
+            repository.rotateAgentToken()
+                .onSuccess { newToken ->
+                    val updatedProfiles = currentConfig.profiles.map { prof ->
+                        if (prof.id == currentConfig.activeProfileId) prof.copy(authToken = newToken) else prof
+                    }
+                    val updated = currentConfig.copy(authToken = newToken, profiles = updatedProfiles)
+                    saveServerConfig(updated)
+                    _uiState.update {
+                        it.copy(
+                            isRotatingToken = false,
+                            snackbarMessage = "Bearer token rotated & saved securely"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isRotatingToken = false,
+                            snackbarMessage = err.message ?: "Token rotation failed"
+                        )
+                    }
+                }
+        }
     }
 
     fun requestRemoveService(serviceId: String) {
