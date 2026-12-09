@@ -272,6 +272,21 @@ class HttpServerRepository(
             val json = requestJson("GET", "$baseUrl/api/services/$serviceId/backup-info")
             val ts = json.optString("backupTimestamp", "").takeIf { it.isNotBlank() && it != "null" }
             val verifyMsg = json.optString("verifyMessage", "").takeIf { it.isNotBlank() && it != "null" }
+            val backupsArr = json.optJSONArray("backups") ?: JSONArray()
+            val backups = buildList {
+                for (i in 0 until backupsArr.length()) {
+                    val o = backupsArr.getJSONObject(i)
+                    add(
+                        com.example.servermonitor.data.model.ServiceBackupEntry(
+                            filename = o.optString("filename", ""),
+                            timestamp = o.optString("timestamp", ""),
+                            sizeMb = o.optDouble("sizeMb", 0.0).toFloat(),
+                            verified = o.optBoolean("verified", false),
+                            fileCount = o.optInt("fileCount", 0)
+                        )
+                    )
+                }
+            }
             com.example.servermonitor.data.model.ServiceBackupInfo(
                 hasConfig = json.optBoolean("hasConfig", false),
                 configPath = json.optString("configPath", ""),
@@ -282,14 +297,18 @@ class HttpServerRepository(
                 backupSizeMb = json.optDouble("backupSizeMb", 0.0).toFloat(),
                 verified = json.optBoolean("verified", false),
                 backupFileCount = json.optInt("backupFileCount", 0),
-                verifyMessage = verifyMsg
+                verifyMessage = verifyMsg,
+                backups = backups
             )
         }
     }
 
-    override suspend fun restoreServiceBackup(serviceId: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
+    override suspend fun restoreServiceBackup(serviceId: String, backupFilename: String?): Result<ServiceInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/restore", readTimeoutSec = 240)
+            val q = if (!backupFilename.isNullOrBlank()) {
+                "?backup=${java.net.URLEncoder.encode(backupFilename, "UTF-8")}"
+            } else ""
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/restore$q", readTimeoutSec = 240)
             parseService(json)
         }
     }
@@ -504,6 +523,39 @@ class HttpServerRepository(
             val encoded = java.net.URLEncoder.encode(project, "UTF-8")
             val json = requestJson("POST", "$baseUrl/api/stacks/$encoded/$action", readTimeoutSec = 180)
             json.optString("message", "Stack $action complete")
+        }
+    }
+
+    override suspend fun fetchComposeFile(project: String): Result<com.example.servermonitor.data.model.ComposeFileInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(project, "UTF-8")
+            val json = requestJson("GET", "$baseUrl/api/stacks/$encoded/compose")
+            com.example.servermonitor.data.model.ComposeFileInfo(
+                project = json.optString("project", project),
+                path = json.optString("path", ""),
+                content = json.optString("content", ""),
+                writable = json.optBoolean("writable", false)
+            )
+        }
+    }
+
+    override suspend fun saveComposeFile(project: String, content: String, apply: Boolean): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(project, "UTF-8")
+            val body = JSONObject().apply {
+                put("content", content)
+                put("apply", apply)
+            }
+            val json = requestJson("POST", "$baseUrl/api/stacks/$encoded/compose", readTimeoutSec = 180, jsonBody = body.toString())
+            json.optString("message", "Saved compose file")
+        }
+    }
+
+    override suspend fun majorUpgradeService(serviceId: String, targetTag: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("targetTag", targetTag)
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/major-upgrade", readTimeoutSec = 240, jsonBody = body.toString())
+            parseService(json)
         }
     }
 
@@ -811,6 +863,10 @@ class HttpServerRepository(
         val pidVal = obj.optInt("pid", -1).takeIf { it > 0 }
         val updateVer = obj.optString("availableUpdateVersion", "")
             .takeIf { it.isNotBlank() && it != "null" }
+        val majorTag = obj.optString("majorUpdateTag", "")
+            .takeIf { it.isNotBlank() && it != "null" }
+        val majorVer = obj.optString("majorUpdateVersion", "")
+            .takeIf { it.isNotBlank() && it != "null" }
         val healthNote = obj.optString("healthNote", "")
             .takeIf { it.isNotBlank() && it != "null" }
         val extraSummary = obj.optString("extraSummary", "")
@@ -827,6 +883,8 @@ class HttpServerRepository(
             status = parseServiceStatus(obj.optString("status", "RUNNING")),
             currentVersion = obj.optString("currentVersion", obj.optString("version", "latest")),
             availableUpdateVersion = updateVer,
+            majorUpdateTag = majorTag,
+            majorUpdateVersion = majorVer,
             port = portVal,
             pid = pidVal,
             cpuPercent = obj.optDouble("cpuPercent", obj.optDouble("cpu", 0.0)).toFloat(),

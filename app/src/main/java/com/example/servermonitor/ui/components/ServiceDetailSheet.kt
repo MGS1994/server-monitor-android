@@ -1,5 +1,6 @@
 package com.example.servermonitor.ui.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -71,7 +72,8 @@ fun ServiceDetailSheet(
     onStop: () -> Unit,
     onRestart: () -> Unit,
     onUpdate: () -> Unit,
-    onRestoreBackup: () -> Unit = {},
+    onMajorUpgrade: (String) -> Unit = {},
+    onRestoreBackup: (String?) -> Unit = {},
     onRemove: () -> Unit = {},
     execOutput: String? = null,
     isExecutingCommand: Boolean = false,
@@ -82,6 +84,7 @@ fun ServiceDetailSheet(
     var cmdText by remember(service.id) { mutableStateOf("") }
     var showRemoveConfirm by remember(service.id) { mutableStateOf(false) }
     var showRestoreConfirm by remember(service.id) { mutableStateOf(false) }
+    var showMajorUpgradeConfirm by remember(service.id) { mutableStateOf(false) }
     val cmdHistory = remember(service.id) { mutableStateListOf<String>() }
     val clipboard = LocalClipboardManager.current
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -239,13 +242,26 @@ fun ServiceDetailSheet(
             if (backupInfo?.hasBackup == true) {
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = onRestoreBackup,
+                    onClick = { showRestoreConfirm = true },
                     enabled = !isBusy && !readOnly,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     val ts = backupInfo.backupTimestamp?.let { " ($it)" } ?: ""
                     val vTag = backupInfo.verifyMessage?.let { " • $it" } ?: ""
-                    Text("Restore Backup$ts$vTag")
+                    val countTag = if (backupInfo.backups.size > 1) " [${backupInfo.backups.size} snapshots]" else ""
+                    Text("Restore Backup$ts$vTag$countTag")
+                }
+            }
+
+            if (!service.majorUpdateTag.isNullOrBlank() && !readOnly) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showMajorUpgradeConfirm = true },
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val verLabel = service.majorUpdateVersion?.let { " (v$it)" } ?: ""
+                    Text("⚠ Backup & Switch to :${service.majorUpdateTag}$verLabel")
                 }
             }
 
@@ -510,15 +526,50 @@ fun ServiceDetailSheet(
     }
 
     if (showRestoreConfirm) {
+        val snapshots = backupInfo?.backups.orEmpty()
+        var selectedSnapshot by remember(snapshots) { mutableStateOf(snapshots.firstOrNull()?.filename) }
         AlertDialog(
             onDismissRequest = { showRestoreConfirm = false },
             title = { Text("Restore ${service.name} Backup?") },
-            text = { Text("This stops ${service.name}, extracts the latest /config backup over the current config directory, and starts the container again.") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This stops ${service.name}, restores the selected /config snapshot atomically, and starts the container again.")
+                    if (snapshots.isNotEmpty()) {
+                        snapshots.forEach { entry ->
+                            val isSelected = selectedSnapshot == entry.filename
+                            Surface(
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedSnapshot = entry.filename }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = entry.timestamp,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                    Text(
+                                        text = "${entry.sizeMb} MB • ${entry.fileCount} files",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         showRestoreConfirm = false
-                        onRestoreBackup()
+                        onRestoreBackup(selectedSnapshot)
                     }
                 ) {
                     Text("Restore")
@@ -550,6 +601,30 @@ fun ServiceDetailSheet(
             },
             dismissButton = {
                 TextButton(onClick = { showRemoveConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showMajorUpgradeConfirm && !service.majorUpdateTag.isNullOrBlank()) {
+        val targetTag = service.majorUpdateTag
+        AlertDialog(
+            onDismissRequest = { showMajorUpgradeConfirm = false },
+            title = { Text("Switch ${service.name} to :$targetTag?") },
+            text = {
+                Text("This switches the image tag in docker-compose.yml to :$targetTag. Major version upgrades can trigger database migrations or breaking changes.\n\nThe agent will create a verified /config backup first before pulling and recreating the container.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showMajorUpgradeConfirm = false
+                    onMajorUpgrade(targetTag)
+                }) {
+                    Text("Backup & Switch")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMajorUpgradeConfirm = false }) {
                     Text("Cancel")
                 }
             }

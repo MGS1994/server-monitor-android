@@ -233,6 +233,51 @@ class SecurityRegressionTests(unittest.TestCase):
                 self.assertIn(f"API_TOKEN={new_tok}", content)
                 self.assertNotIn("oldtoken123", content)
 
+    def test_versioned_backup_retention_and_safe_filename(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.object(server_agent, "_BACKUP_DIR", tmpdir), \
+                 mock.patch.object(server_agent, "BACKUP_RETENTION_COUNT", 2):
+                with self.assertRaises(ValueError):
+                    server_agent._safe_backup_path("svc", "../evil.tar.gz")
+                with self.assertRaises(ValueError):
+                    server_agent._safe_backup_path("svc", "other-20260101.tar.gz")
+                cfg_dir = os.path.join(tmpdir, "cfg")
+                os.makedirs(cfg_dir, exist_ok=True)
+                with open(os.path.join(cfg_dir, "app.db"), "w", encoding="utf-8") as f:
+                    f.write("ok")
+                # Create 3 older dummy archives + 1 new backup
+                for idx in range(3):
+                    p = os.path.join(tmpdir, f"svc-2026120{idx}-000000.tar.gz")
+                    with tarfile.open(p, "w:gz") as tf:
+                        info = tarfile.TarInfo("app.db")
+                        info.size = 2
+                        tf.addfile(info, io.BytesIO(b"ok"))
+                    os.utime(p, (1000 + idx, 1000 + idx))
+                with mock.patch.object(server_agent, "_find_config_mount", return_value=cfg_dir):
+                    server_agent._create_service_backup("svc")
+                kept = server_agent._list_service_backup_files("svc")
+                self.assertEqual(len(kept), 2)
+
+    def test_save_compose_file_validation_failure_preserves_original(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            compose_path = os.path.join(tmpdir, "docker-compose.yml")
+            original = "services:\n  app:\n    image: nginx:latest\n"
+            with open(compose_path, "w", encoding="utf-8") as f:
+                f.write(original)
+            with mock.patch.object(server_agent, "_resolve_compose_file", return_value=(compose_path, tmpdir, True)), \
+                 mock.patch.object(server_agent, "run_cmd", return_value=(1, "", "yaml syntax error")):
+                with self.assertRaises(ValueError):
+                    server_agent._save_compose_file("demo", "invalid: [yaml", apply_changes=False)
+            with open(compose_path, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), original)
+
+    def test_major_tag_detection_finds_newer_major(self):
+        fake_hub = {"results": [{"name": "latest"}, {"name": "1.23.17"}, {"name": "2"}, {"name": "2.1.53"}]}
+        with mock.patch.object(server_agent, "fetch_json_quick", return_value=fake_hub):
+            tag, ver = server_agent._check_dockerhub_major_tag("louislam/uptime-kuma", "1.23.17")
+            self.assertEqual(tag, "2")
+            self.assertEqual(ver, "2.1.53")
+
 
 if __name__ == "__main__":
     unittest.main()

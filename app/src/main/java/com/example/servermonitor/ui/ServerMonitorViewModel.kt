@@ -111,7 +111,11 @@ data class ServerMonitorUiState(
     val quickHostOutput: String? = null,
     val isRunningQuickHostCmd: Boolean = false,
     val stackBusyProjects: Set<String> = emptySet(),
-    val isWakingServer: Boolean = false
+    val isWakingServer: Boolean = false,
+    val composeEditorProject: String? = null,
+    val composeEditorInfo: com.example.servermonitor.data.model.ComposeFileInfo? = null,
+    val isLoadingCompose: Boolean = false,
+    val isSavingCompose: Boolean = false
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -189,7 +193,8 @@ sealed class DangerousActionPreview {
         val timestamp: String?,
         val sizeMb: Float,
         val verified: Boolean,
-        val fileCount: Int
+        val fileCount: Int,
+        val backupFilename: String? = null
     ) : DangerousActionPreview()
 }
 
@@ -685,12 +690,20 @@ class ServerMonitorViewModel(
         _uiState.update { it.copy(pendingBackupServiceId = null, pendingBackupInfo = null) }
     }
 
-    fun restoreServiceBackup(serviceId: String) {
+    fun restoreServiceBackup(serviceId: String, backupFilename: String? = null) {
         performServiceAction(
             serviceId = serviceId,
             successVerb = "Restored backup for",
             optimisticStatus = ServiceStatus.UPDATING
-        ) { repository.restoreServiceBackup(serviceId) }
+        ) { repository.restoreServiceBackup(serviceId, backupFilename) }
+    }
+
+    fun majorUpgradeService(serviceId: String, targetTag: String) {
+        performServiceAction(
+            serviceId = serviceId,
+            successVerb = "Switched to :$targetTag on",
+            optimisticStatus = ServiceStatus.UPDATING
+        ) { repository.majorUpgradeService(serviceId, targetTag) }
     }
 
     fun updateAllServices() {
@@ -1295,6 +1308,62 @@ class ServerMonitorViewModel(
         _uiState.update { it.copy(pendingTlsCertChange = null) }
     }
 
+    fun openComposeEditor(project: String) {
+        _uiState.update {
+            it.copy(
+                composeEditorProject = project,
+                composeEditorInfo = null,
+                isLoadingCompose = true
+            )
+        }
+        viewModelScope.launch {
+            repository.fetchComposeFile(project)
+                .onSuccess { info ->
+                    _uiState.update { it.copy(composeEditorInfo = info, isLoadingCompose = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingCompose = false,
+                            snackbarMessage = err.message ?: "Failed to load compose file"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun saveComposeFile(content: String, apply: Boolean) {
+        val project = _uiState.value.composeEditorProject ?: return
+        if (_uiState.value.isSavingCompose) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingCompose = true) }
+            repository.saveComposeFile(project, content, apply)
+                .onSuccess { msg ->
+                    _uiState.update {
+                        it.copy(
+                            isSavingCompose = false,
+                            composeEditorProject = null,
+                            composeEditorInfo = null,
+                            snackbarMessage = msg
+                        )
+                    }
+                    if (apply) refresh()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSavingCompose = false,
+                            snackbarMessage = err.message ?: "Failed to save compose file"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun dismissComposeEditor() {
+        _uiState.update { it.copy(composeEditorProject = null, composeEditorInfo = null, isLoadingCompose = false, isSavingCompose = false) }
+    }
+
     fun rotateAgentToken() {
         if (_uiState.value.isRotatingToken) return
         viewModelScope.launch {
@@ -1356,19 +1425,21 @@ class ServerMonitorViewModel(
         }
     }
 
-    fun requestRestoreBackup(serviceId: String) {
+    fun requestRestoreBackup(serviceId: String, backupFilename: String? = null) {
         val svcName = _uiState.value.services.find { it.id == serviceId }?.name ?: serviceId
         val info = _uiState.value.detailBackupInfo
+        val selectedEntry = info?.backups?.find { it.filename == backupFilename }
         _uiState.update {
             it.copy(
                 pendingDangerousAction = DangerousActionPreview.RestoreServiceBackup(
                     serviceId = serviceId,
                     serviceName = svcName,
                     configPath = info?.configPath ?: "/config",
-                    timestamp = info?.backupTimestamp,
-                    sizeMb = info?.backupSizeMb ?: 0f,
-                    verified = info?.verified ?: false,
-                    fileCount = info?.backupFileCount ?: 0
+                    timestamp = selectedEntry?.timestamp ?: info?.backupTimestamp,
+                    sizeMb = selectedEntry?.sizeMb ?: info?.backupSizeMb ?: 0f,
+                    verified = selectedEntry?.verified ?: info?.verified ?: false,
+                    fileCount = selectedEntry?.fileCount ?: info?.backupFileCount ?: 0,
+                    backupFilename = backupFilename
                 )
             )
         }
@@ -1386,7 +1457,7 @@ class ServerMonitorViewModel(
             is DangerousActionPreview.DeleteDockerImage -> deleteDockerImage(action.imageId)
             is DangerousActionPreview.DeleteDockerVolume -> deleteDockerVolume(action.volumeName)
             is DangerousActionPreview.DeleteDockerNetwork -> deleteDockerNetwork(action.networkId)
-            is DangerousActionPreview.RestoreServiceBackup -> restoreServiceBackup(action.serviceId)
+            is DangerousActionPreview.RestoreServiceBackup -> restoreServiceBackup(action.serviceId, action.backupFilename)
         }
     }
 

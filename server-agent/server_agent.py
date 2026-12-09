@@ -34,7 +34,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.10.0"
+AGENT_VERSION = "2.11.0"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -44,6 +44,7 @@ READ_ONLY = os.environ.get("READ_ONLY", "false").strip().lower() in ("1", "true"
 DISABLE_EXEC = os.environ.get("DISABLE_EXEC", "false").strip().lower() in ("1", "true", "yes")
 ALLOW_EXEC = os.environ.get("ALLOW_EXEC", "false").strip().lower() in ("1", "true", "yes")
 EXEC_ENABLED = ALLOW_EXEC and not DISABLE_EXEC and not READ_ONLY
+BACKUP_RETENTION_COUNT = max(1, int(os.environ.get("BACKUP_RETENTION_COUNT", "5")))
 ALLOW_INSECURE_NO_AUTH = os.environ.get("ALLOW_INSECURE_NO_AUTH", "false").strip().lower() in ("1", "true", "yes")
 ALLOW_UNSIGNED_AGENT_UPDATE = os.environ.get("ALLOW_UNSIGNED_AGENT_UPDATE", "false").strip().lower() in ("1", "true", "yes")
 
@@ -137,6 +138,7 @@ _last_history_record_ts = 0.0
 _update_check_lock = threading.Lock()
 # image -> (checked_ts, available_update_str_or_None)
 _update_cache = {}
+_major_update_cache = {}
 _UPDATE_CHECK_INTERVAL_SEC = 900.0  # 15 minutes
 
 
@@ -611,6 +613,61 @@ def check_image_update(image, tag, local_image_id):
     return available
 
 
+def _check_dockerhub_major_tag(image_no_tag, running_version):
+    cur_ver = _parse_semver_tuple(running_version)
+    if not cur_ver:
+        return None, None
+    first_seg = image_no_tag.split("/", 1)[0]
+    if "/" in image_no_tag and ("." in first_seg or ":" in first_seg or first_seg == "localhost"):
+        return None, None
+    repo = image_no_tag if "/" in image_no_tag else f"library/{image_no_tag}"
+    url = f"https://hub.docker.com/v2/repositories/{repo}/tags?page_size=50&ordering=last_updated"
+    data = fetch_json_quick(url, timeout=4.0)
+    if not isinstance(data, dict):
+        return None, None
+    best_major = cur_ver[0]
+    best_sem = cur_ver
+    short_major_tag = None
+    best_sem_tag = None
+    for item in data.get("results") or []:
+        tname = (item.get("name") or "").strip()
+        if re.match(r"^\d+$", tname):
+            maj = int(tname)
+            if maj > cur_ver[0] and maj >= best_major:
+                best_major = maj
+                short_major_tag = tname
+            continue
+        cand = _parse_semver_tuple(tname)
+        if cand and cand[0] > cur_ver[0] and cand > best_sem:
+            best_sem = cand
+            best_sem_tag = tname.lstrip("v")
+    if best_sem > cur_ver or short_major_tag:
+        target_tag = short_major_tag if (short_major_tag and int(short_major_tag) >= best_sem[0]) else best_sem_tag
+        target_ver = best_sem_tag or target_tag
+        return target_tag, target_ver
+    return None, None
+
+
+def check_major_image_update(image, tag, running_version):
+    if tag != "latest" and not re.match(r"^v?\d+$", tag.strip()):
+        return None, None
+    image_no_tag = image.rsplit(":", 1)[0] if ":" in image else image
+    cache_key = (image_no_tag, str(running_version))
+    now = time.time()
+    with _update_check_lock:
+        cached = _major_update_cache.get(cache_key)
+        if cached and (now - cached[0]) < 1800.0:
+            return cached[1]
+    res = (None, None)
+    try:
+        res = _check_dockerhub_major_tag(image_no_tag, running_version)
+    except Exception:
+        res = (None, None)
+    with _update_check_lock:
+        _major_update_cache[cache_key] = (now, res)
+    return res
+
+
 def get_services(include_logs=True):
     rc, out, err = run_cmd(
         ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"]
@@ -636,6 +693,7 @@ def get_services(include_logs=True):
         tag = image.split(":")[-1] if ":" in image else "latest"
         current_ver, local_img_id, oom_killed, exit_code, compose_project, network_parent, depends_on = get_container_version_and_digest(name, tag)
         available_update = check_image_update(image, tag, local_img_id)
+        major_tag, major_ver = check_major_image_update(image, tag, current_ver)
         cpu, mem_mb, mem_limit_mb, net_in_mbps, net_out_mbps, net_summary = stats_map.get(name, (0.0, 0, 0, 0.0, 0.0, ""))
         health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", raw_status)
         health_note = health_match.group(1) if health_match else None
@@ -656,6 +714,8 @@ def get_services(include_logs=True):
             "dependsOn": depends_on,
             "currentVersion": current_ver,
             "availableUpdateVersion": available_update,
+            "majorUpdateTag": major_tag,
+            "majorUpdateVersion": major_ver,
             "port": extract_first_host_port(ports),
             "pid": None,
             "cpuPercent": cpu,
@@ -837,14 +897,36 @@ def _find_config_mount(service_id):
     return None
 
 
-def _safe_backup_path(service_id):
+def _safe_backup_path(service_id, filename=None):
     if not service_id or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", service_id):
         raise ValueError("Invalid service name for backup")
     backup_dir_real = os.path.realpath(_BACKUP_DIR)
-    candidate = os.path.realpath(os.path.join(backup_dir_real, f"{service_id}-latest.tar.gz"))
+    if filename:
+        fname = os.path.basename(filename.strip())
+        if fname != filename.strip() or not fname.startswith(f"{service_id}-") or not fname.endswith(".tar.gz"):
+            raise ValueError("Invalid backup filename")
+    else:
+        fname = f"{service_id}-latest.tar.gz"
+    candidate = os.path.realpath(os.path.join(backup_dir_real, fname))
     if os.path.commonpath([backup_dir_real, candidate]) != backup_dir_real:
         raise ValueError("Unsafe backup path")
     return candidate
+
+
+def _list_service_backup_files(service_id):
+    if not service_id or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", service_id):
+        raise ValueError("Invalid service name for backup")
+    if not os.path.isdir(_BACKUP_DIR):
+        return []
+    prefix = f"{service_id}-"
+    matches = []
+    for fname in os.listdir(_BACKUP_DIR):
+        if fname.startswith(prefix) and fname.endswith(".tar.gz"):
+            fpath = _safe_backup_path(service_id, fname)
+            if os.path.isfile(fpath):
+                matches.append((os.stat(fpath).st_mtime, fname, fpath))
+    matches.sort(key=lambda item: item[0], reverse=True)
+    return matches
 
 
 def _validate_tar_archive(backup_file, target_dir):
@@ -893,18 +975,24 @@ def _get_service_backup_info(service_id):
                 est_mb = 0.0
     os.makedirs(_BACKUP_DIR, exist_ok=True)
     free_gb = round(shutil.disk_usage(_BACKUP_DIR).free / (1024**3), 1)
-    backup_file = _safe_backup_path(service_id)
-    has_backup = os.path.isfile(backup_file)
-    backup_ts = None
-    backup_mb = 0.0
-    verified = False
-    file_count = 0
-    verify_msg = None
-    if has_backup:
-        st = os.stat(backup_file)
-        backup_mb = round(st.st_size / (1024 * 1024), 1)
-        backup_ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
-        verified, file_count, verify_msg = _verify_service_backup_archive(backup_file)
+    entries = _list_service_backup_files(service_id)
+    backups = []
+    for mtime, fname, fpath in entries:
+        st = os.stat(fpath)
+        ok, fcount, _ = _verify_service_backup_archive(fpath)
+        backups.append({
+            "filename": fname,
+            "timestamp": time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime)),
+            "sizeMb": round(st.st_size / (1024 * 1024), 1),
+            "verified": ok,
+            "fileCount": fcount,
+        })
+    has_backup = bool(entries)
+    backup_ts = backups[0]["timestamp"] if has_backup else None
+    backup_mb = backups[0]["sizeMb"] if has_backup else 0.0
+    verified = backups[0]["verified"] if has_backup else False
+    file_count = backups[0]["fileCount"] if has_backup else 0
+    verify_msg = (f"Verified • {file_count} entries" if verified else "Archive integrity check failed") if has_backup else None
     return {
         "hasConfig": bool(config_path and os.path.isdir(config_path)),
         "configPath": config_path or "",
@@ -916,6 +1004,7 @@ def _get_service_backup_info(service_id):
         "verified": verified,
         "backupFileCount": file_count,
         "verifyMessage": verify_msg,
+        "backups": backups,
     }
 
 
@@ -924,7 +1013,8 @@ def _create_service_backup(service_id):
     if not config_path or not os.path.isdir(config_path):
         raise RuntimeError(f"No writable config directory found for {service_id}")
     os.makedirs(_BACKUP_DIR, exist_ok=True)
-    backup_file = _safe_backup_path(service_id)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    backup_file = _safe_backup_path(service_id, f"{service_id}-{stamp}.tar.gz")
     tmp_backup = f"{backup_file}.tmp.{os.getpid()}"
     try:
         rc, _, err = run_cmd(["tar", "-czf", tmp_backup, "-C", config_path, "."], timeout=180)
@@ -934,6 +1024,13 @@ def _create_service_backup(service_id):
         if not ok:
             raise RuntimeError(f"Backup verification failed: {vmsg}")
         os.replace(tmp_backup, backup_file)
+        # Prune older backups beyond BACKUP_RETENTION_COUNT
+        existing = _list_service_backup_files(service_id)
+        for _, _, old_path in existing[BACKUP_RETENTION_COUNT:]:
+            try:
+                os.remove(old_path)
+            except OSError:
+                pass
         return backup_file
     except Exception:
         if os.path.exists(tmp_backup):
@@ -941,9 +1038,15 @@ def _create_service_backup(service_id):
         raise
 
 
-def _restore_service_backup(service_id):
+def _restore_service_backup(service_id, backup_name=None):
     config_path = _find_config_mount(service_id)
-    backup_file = _safe_backup_path(service_id)
+    if backup_name:
+        backup_file = _safe_backup_path(service_id, backup_name)
+    else:
+        existing = _list_service_backup_files(service_id)
+        if not existing:
+            raise LookupError(f"No backup found for {service_id}")
+        backup_file = existing[0][2]
     if not os.path.isfile(backup_file):
         raise LookupError(f"No backup found for {service_id}")
     if not config_path or not os.path.isdir(config_path):
@@ -1458,6 +1561,78 @@ def control_systemd_service(unit, action):
     return f"{unit}: {action} OK"
 
 
+def _resolve_compose_file(project):
+    if not project or not re.match(r"^[a-zA-Z0-9._-]+$", project):
+        raise ValueError("Invalid compose project name")
+    rc, out, err = run_cmd(
+        ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Names}}"],
+        timeout=8,
+    )
+    if rc != 0:
+        raise RuntimeError(err or "Failed to list stack containers")
+    names = [n.strip() for n in out.splitlines() if n.strip()]
+    if not names:
+        raise LookupError(f"No containers found for stack: {project}")
+    rc_lbl, lbl_out, _ = run_cmd(["docker", "inspect", "-f", "{{json .Config.Labels}}", names[0]], timeout=5)
+    labels = json.loads(lbl_out) if rc_lbl == 0 and lbl_out.strip().startswith("{") else {}
+    working_dir = (labels.get("com.docker.compose.project.working_dir") or "").strip()
+    config_files = (labels.get("com.docker.compose.project.config_files") or "").strip()
+    compose_file = config_files.split(",")[0].strip() if config_files else ""
+    if not compose_file and working_dir:
+        for cand in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"):
+            p = os.path.join(working_dir, cand)
+            if os.path.isfile(p):
+                compose_file = p
+                break
+    if not compose_file or not os.path.isfile(compose_file):
+        raise LookupError(f"Compose file not found for stack: {project}")
+    compose_real = os.path.realpath(compose_file)
+    if not working_dir:
+        working_dir = os.path.dirname(compose_real)
+    writable = os.access(compose_real, os.W_OK)
+    return compose_real, working_dir, writable
+
+
+def _get_compose_file(project):
+    compose_file, _, writable = _resolve_compose_file(project)
+    size = os.path.getsize(compose_file)
+    if size > 512 * 1024:
+        raise ValueError("Compose file exceeds 512 KB limit")
+    with open(compose_file, "r", encoding="utf-8") as f:
+        content = f.read()
+    return {"project": project, "path": compose_file, "content": content, "writable": writable}
+
+
+def _save_compose_file(project, content, apply_changes=False):
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Compose content cannot be empty")
+    if len(content.encode("utf-8")) > 512 * 1024:
+        raise ValueError("Compose content exceeds 512 KB limit")
+    compose_file, working_dir, writable = _resolve_compose_file(project)
+    if not writable:
+        raise PermissionError(f"Compose file is not writable by agent: {compose_file}")
+    tmp_path = os.path.join(os.path.dirname(compose_file), f".compose.tmp.{os.getpid()}.yml")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        rc_cfg, _, err_cfg = run_cmd(["docker", "compose", "-f", tmp_path, "config", "-q"], timeout=15, cwd=working_dir)
+        if rc_cfg != 0:
+            raise ValueError(f"Compose validation failed: {err_cfg or 'invalid syntax'}")
+        shutil.copy2(compose_file, f"{compose_file}.bak")
+        os.replace(tmp_path, compose_file)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+    if apply_changes:
+        rc_up, _, err_up = run_cmd(["docker", "compose", "-f", compose_file, "up", "-d"], timeout=120, cwd=working_dir)
+        if rc_up != 0:
+            raise RuntimeError(err_up or "Saved compose file, but docker compose up -d failed")
+        refresh_snapshot_cache()
+        return f"Saved & applied {project}"
+    return f"Saved {os.path.basename(compose_file)}"
+
+
 def control_compose_stack(project, action):
     if not re.match(r"^[a-zA-Z0-9._-]+$", project):
         raise ValueError("Invalid compose project name")
@@ -1801,6 +1976,18 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
+        m_stack_compose_get = re.match(r"^/api/stacks/([^/]+)/compose$", path)
+        if m_stack_compose_get:
+            project = m_stack_compose_get.group(1)
+            try:
+                return self._send_json(200, _get_compose_file(project))
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
         m_backup_info = re.match(r"^/api/services/([^/]+)/backup-info$", path)
         if m_backup_info:
             service_id = m_backup_info.group(1)
@@ -2073,6 +2260,31 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
+        m_stack_compose_post = re.match(r"^/api/stacks/([^/]+)/compose$", path)
+        if m_stack_compose_post:
+            project = m_stack_compose_post.group(1)
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length <= 0 or length > 600_000:
+                    return self._send_json(400, {"error": "Invalid compose payload size"})
+                raw_body = self.rfile.read(length).decode("utf-8")
+                payload = json.loads(raw_body)
+                if not isinstance(payload, dict):
+                    return self._send_json(400, {"error": "JSON object required"})
+                content = payload.get("content", "")
+                apply_changes = bool(payload.get("apply", False))
+                self._audit("stack_compose_save", f"{project} apply={apply_changes}")
+                msg = _save_compose_file(project, content, apply_changes=apply_changes)
+                return self._send_json(200, {"message": msg})
+            except PermissionError as e:
+                return self._send_json(403, {"error": str(e)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
         m_stack = re.match(r"^/api/stacks/([^/]+)/(start|stop|restart|update)$", path)
         if m_stack:
             project, action = m_stack.group(1), m_stack.group(2)
@@ -2180,6 +2392,65 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
+        m_major = re.match(r"^/api/services/([^/]+)/major-upgrade$", path)
+        if m_major:
+            service_id = m_major.group(1)
+            try:
+                validate_service_id(service_id)
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw_body = self.rfile.read(min(max(0, length), 4096)).decode("utf-8") if length > 0 else "{}"
+                payload = json.loads(raw_body or "{}")
+                target_tag = str(payload.get("targetTag") or "").strip()
+                if not target_tag or not re.match(r"^[a-zA-Z0-9._-]+$", target_tag):
+                    return self._send_json(400, {"error": "Invalid targetTag"})
+                self._audit("service_major_upgrade", f"{service_id}:{target_tag}")
+                rc_lbl, lbl_out, _ = run_cmd(["docker", "inspect", "-f", "{{json .Config.Labels}}", service_id], timeout=5)
+                labels = json.loads(lbl_out) if rc_lbl == 0 and lbl_out.strip().startswith("{") else {}
+                compose_project = (labels.get("com.docker.compose.project") or "").strip()
+                compose_service = (labels.get("com.docker.compose.service") or "").strip()
+                if not compose_project or not compose_service:
+                    return self._send_json(400, {"error": "Major tag switching requires a Docker Compose service"})
+                compose_file, working_dir, writable = _resolve_compose_file(compose_project)
+                if not writable:
+                    return self._send_json(403, {"error": f"Compose file is not writable: {compose_file}"})
+                # Backup /config first if present
+                if _find_config_mount(service_id):
+                    _create_service_backup(service_id)
+                rc_img, img_out, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id], timeout=5)
+                cur_img = img_out.strip() if rc_img == 0 else ""
+                img_no_tag = cur_img.rsplit(":", 1)[0] if ":" in cur_img else cur_img
+                if not img_no_tag:
+                    return self._send_json(400, {"error": "Unable to determine container image"})
+                with open(compose_file, "r", encoding="utf-8") as f:
+                    yml = f.read()
+                new_yml, n_subs = re.subn(
+                    rf"(image:\s*['\"]?{re.escape(img_no_tag)}:)([^\s'\"#]+)",
+                    rf"\g<1>{target_tag}",
+                    yml,
+                    count=1,
+                )
+                if n_subs == 0:
+                    return self._send_json(400, {"error": f"Could not locate `image: {img_no_tag}:...` in {os.path.basename(compose_file)}"})
+                _save_compose_file(compose_project, new_yml, apply_changes=False)
+                base_cmd = ["docker", "compose", "-f", compose_file]
+                rc_pull, _, err_pull = run_cmd(base_cmd + ["pull", compose_service], timeout=240, cwd=working_dir)
+                if rc_pull != 0:
+                    return self._send_json(500, {"error": err_pull or "docker compose pull failed"})
+                rc_up, _, err_up = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=120, cwd=working_dir)
+                if rc_up != 0:
+                    return self._send_json(500, {"error": err_up or "docker compose up -d failed"})
+                snapshot = refresh_snapshot_cache()
+                match = next((s for s in snapshot["services"] if s["id"] == service_id), None)
+                return self._send_json(200, match or {"message": f"Upgraded {service_id} to :{target_tag}"})
+            except PermissionError as e:
+                return self._send_json(403, {"error": str(e)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
         m = re.match(r"^/api/services/([^/]+)/(start|pause|stop|restart|update|restore|remove)$", path)
         if not m:
             return self._send_json(404, {"error": "Not found"})
@@ -2216,7 +2487,8 @@ class AgentHandler(BaseHTTPRequestHandler):
                 if rc != 0:
                     return self._send_json(500, {"error": err or "Restart failed"})
             elif action == "restore":
-                _restore_service_backup(service_id)
+                backup_name = (qs.get("backup", [""])[0] or "").strip() or None
+                _restore_service_backup(service_id, backup_name=backup_name)
             elif action == "remove":
                 rc, _, err = run_cmd(["docker", "rm", "-f", service_id], timeout=30)
                 if rc != 0:

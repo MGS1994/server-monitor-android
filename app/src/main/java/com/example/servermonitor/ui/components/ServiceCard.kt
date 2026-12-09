@@ -184,6 +184,21 @@ fun ServiceCard(
                                 )
                             }
                         }
+                        if (!service.majorUpdateTag.isNullOrBlank()) {
+                            Surface(
+                                color = StatusColors.paused.copy(alpha = 0.16f),
+                                shape = PillShape
+                            ) {
+                                Text(
+                                    text = "⚠ Major :${service.majorUpdateTag}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = StatusColors.paused,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                     }
 
                     LinearProgressIndicator(

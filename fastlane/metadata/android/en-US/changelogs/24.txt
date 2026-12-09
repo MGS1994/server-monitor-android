@@ -1,0 +1,3 @@
+- Added versioned /config backups with automatic retention pruning (default 5 snapshots) and snapshot picker on restore.
+- Added compose.yaml Viewer & Safe Editor from Compose stack headers (validates with `docker compose config -q` and backs up before saving/applying).
+- Added Major-Version Tag Detection (e.g. `uptime-kuma:latest` -> `:2`) with an amber `Major` badge and confirmed Backup & Switch Tag flow.

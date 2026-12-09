@@ -2,6 +2,12 @@
 
 All notable changes to **Server Monitor** are documented here.
 
+## [2.11.0] - 2026-12-09
+### Added
+- **Versioned `/config` Backups & Retention**: Timestamped `<service>-<YYYYMMDD-HHMMSS>.tar.gz` archives with automatic `BACKUP_RETENTION_COUNT` (default `5`) pruning and snapshot selection in the Restore dialog.
+- **`compose.yaml` Viewer & Safe Editor**: Inspect and edit `docker-compose.yml` from Compose stack headers with `docker compose config -q` syntax validation, `.bak` backup, and optional `up -d` apply.
+- **Major-Version Tag Detection & Safe Upgrade**: Detects major-version Docker Hub tag shifts (e.g., `uptime-kuma:latest` on `1.x` while `:2` exists), displays an amber `⚠ Major :<tag>` pill (excluded from `Update All`), and provides a confirmed **Backup & Switch** flow.
+
 ## [2.10.0] - 2026-12-07
 ### Added
 - **Live Streaming Container Logs (`docker logs -f`)**: New SSE endpoint `GET /api/services/<id>/logs/stream` in `server_agent.py` and a **Stream / ● Live** toggle in `ServiceLogsDialog` for real-time container log tailing.

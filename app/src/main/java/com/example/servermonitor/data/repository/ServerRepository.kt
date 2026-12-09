@@ -26,9 +26,11 @@ interface ServerRepository {
     suspend fun stopService(serviceId: String): Result<ServiceInfo>
     suspend fun restartService(serviceId: String): Result<ServiceInfo>
     suspend fun updateService(serviceId: String, createBackup: Boolean = false): Result<ServiceInfo>
+    suspend fun majorUpgradeService(serviceId: String, targetTag: String): Result<ServiceInfo> =
+        Result.failure(UnsupportedOperationException("Major tag upgrade requires Server Agent mode"))
     suspend fun fetchBackupInfo(serviceId: String): Result<com.example.servermonitor.data.model.ServiceBackupInfo> =
         Result.success(com.example.servermonitor.data.model.ServiceBackupInfo(hasConfig = false))
-    suspend fun restoreServiceBackup(serviceId: String): Result<ServiceInfo> =
+    suspend fun restoreServiceBackup(serviceId: String, backupFilename: String? = null): Result<ServiceInfo> =
         Result.failure(UnsupportedOperationException("Restore not supported"))
     suspend fun fetchDockerResources(): Result<com.example.servermonitor.data.model.DockerResourcesInfo> =
         Result.success(com.example.servermonitor.data.model.DockerResourcesInfo())
@@ -56,6 +58,10 @@ interface ServerRepository {
         Result.failure(UnsupportedOperationException("Image update check not supported"))
     suspend fun controlComposeStack(project: String, action: String): Result<String> =
         Result.failure(UnsupportedOperationException("Stack control not supported"))
+    suspend fun fetchComposeFile(project: String): Result<com.example.servermonitor.data.model.ComposeFileInfo> =
+        Result.failure(UnsupportedOperationException("Compose editor requires Server Agent mode"))
+    suspend fun saveComposeFile(project: String, content: String, apply: Boolean): Result<String> =
+        Result.failure(UnsupportedOperationException("Compose editor requires Server Agent mode"))
     suspend fun fetchSmartDrives(): Result<List<com.example.servermonitor.data.model.SmartDriveInfo>> =
         Result.success(emptyList())
     suspend fun fetchSystemdUnits(): Result<List<com.example.servermonitor.data.model.SystemdUnitInfo>> =
@@ -395,7 +401,7 @@ class FakeServerRepository(
         )
     }
 
-    override suspend fun restoreServiceBackup(serviceId: String): Result<ServiceInfo> {
+    override suspend fun restoreServiceBackup(serviceId: String, backupFilename: String?): Result<ServiceInfo> {
         delay(simulatedLatencyMs)
         val index = services.indexOfFirst { it.id == serviceId }
         if (index == -1) return Result.failure(IllegalArgumentException("Service $serviceId not found"))

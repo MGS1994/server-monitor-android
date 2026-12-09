@@ -976,6 +976,14 @@ fun ServerDashboardScreen(
                                                             Text(if (stackBusy) "..." else lbl, style = MaterialTheme.typography.labelSmall)
                                                         }
                                                     }
+                                                    OutlinedButton(
+                                                        enabled = !stackBusy,
+                                                        onClick = { viewModel.openComposeEditor(stackName) },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                        modifier = Modifier.height(30.dp)
+                                                    ) {
+                                                        Text("Compose", style = MaterialTheme.typography.labelSmall)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1135,7 +1143,8 @@ fun ServerDashboardScreen(
             onStop = { viewModel.stopService(selected.id) },
             onRestart = { viewModel.requestRestartService(selected.id) },
             onUpdate = { viewModel.requestUpdateService(selected.id) },
-            onRestoreBackup = { viewModel.requestRestoreBackup(selected.id) },
+            onMajorUpgrade = { tag -> viewModel.majorUpgradeService(selected.id, tag) },
+            onRestoreBackup = { fname -> viewModel.requestRestoreBackup(selected.id, fname) },
             onRemove = { viewModel.requestRemoveService(selected.id) },
             execOutput = uiState.execOutput,
             isExecutingCommand = uiState.isExecutingCommand,
@@ -1391,6 +1400,18 @@ fun ServerDashboardScreen(
             isStreaming = uiState.isStreamingLogs,
             canStream = canStream,
             onToggleStream = viewModel::toggleLogStream
+        )
+    }
+
+    uiState.composeEditorProject?.let { project ->
+        com.example.servermonitor.ui.components.ComposeEditorDialog(
+            project = project,
+            composeInfo = uiState.composeEditorInfo,
+            isLoading = uiState.isLoadingCompose,
+            isSaving = uiState.isSavingCompose,
+            readOnly = readOnly,
+            onSave = viewModel::saveComposeFile,
+            onDismiss = viewModel::dismissComposeEditor
         )
     }
 

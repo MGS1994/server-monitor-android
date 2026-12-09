@@ -74,6 +74,8 @@ data class ServiceInfo(
     val status: ServiceStatus,
     val currentVersion: String,
     val availableUpdateVersion: String? = null,
+    val majorUpdateTag: String? = null,
+    val majorUpdateVersion: String? = null,
     val port: Int?,
     val pid: Int?,
     val cpuPercent: Float,
@@ -223,6 +225,15 @@ data class ExecResult(
 )
 
 @Immutable
+data class ServiceBackupEntry(
+    val filename: String,
+    val timestamp: String,
+    val sizeMb: Float = 0f,
+    val verified: Boolean = false,
+    val fileCount: Int = 0
+)
+
+@Immutable
 data class ServiceBackupInfo(
     val hasConfig: Boolean,
     val configPath: String = "",
@@ -233,7 +244,16 @@ data class ServiceBackupInfo(
     val backupSizeMb: Float = 0f,
     val verified: Boolean = false,
     val backupFileCount: Int = 0,
-    val verifyMessage: String? = null
+    val verifyMessage: String? = null,
+    val backups: List<ServiceBackupEntry> = emptyList()
+)
+
+@Immutable
+data class ComposeFileInfo(
+    val project: String,
+    val path: String,
+    val content: String,
+    val writable: Boolean
 )
 
 @Immutable
