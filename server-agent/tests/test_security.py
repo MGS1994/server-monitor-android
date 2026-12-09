@@ -278,6 +278,56 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertEqual(tag, "2")
             self.assertEqual(ver, "2.1.53")
 
+    def test_stack_deploy_disabled_by_default(self):
+        self.assertFalse(server_agent.ALLOW_STACK_DEPLOY)
+        with self.assertRaises(PermissionError):
+            server_agent._deploy_new_stack("demo", "services:\n  app:\n    image: nginx:alpine\n")
+
+    def test_stack_deploy_security_policy_blocks_dangerous_directives(self):
+        bad_yamls = [
+            "services:\n  a:\n    image: alpine\n    privileged: true\n",
+            "services:\n  a:\n    image: alpine\n    network_mode: host\n",
+            "services:\n  a:\n    image: alpine\n    pid: host\n",
+            "services:\n  a:\n    image: alpine\n    cap_add:\n      - SYS_ADMIN\n",
+            "services:\n  a:\n    image: alpine\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n",
+            "services:\n  a:\n    image: alpine\n    volumes:\n      - /etc:/host-etc:ro\n",
+        ]
+        for yml in bad_yamls:
+            with self.assertRaises(ValueError):
+                server_agent._validate_compose_security_policy(yml)
+
+        # Safe YAML passes
+        server_agent._validate_compose_security_policy(
+            "services:\n  app:\n    image: nginx:alpine\n    ports:\n      - \"8088:80\"\n    volumes:\n      - ./data:/data\n"
+        )
+
+    def test_stack_deploy_writes_compose_and_blocks_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.object(server_agent, "ALLOW_STACK_DEPLOY", True), \
+                 mock.patch.object(server_agent, "READ_ONLY", False), \
+                 mock.patch.object(server_agent, "STACKS_DIR", tmpdir), \
+                 mock.patch.object(server_agent, "refresh_snapshot_cache"), \
+                 mock.patch.object(server_agent, "run_cmd") as mock_cmd:
+                mock_cmd.side_effect = [
+                    (0, "", ""),  # docker ps -a
+                    (0, "", ""),  # docker compose config -q
+                    (0, "", ""),  # docker compose up -d
+                ]
+                res = server_agent._deploy_new_stack(
+                    "nginx-demo",
+                    "services:\n  web:\n    image: nginx:alpine\n    ports:\n      - \"8088:80\"\n",
+                )
+                self.assertEqual(res["project"], "nginx-demo")
+                self.assertTrue(os.path.isfile(os.path.join(tmpdir, "nginx-demo", "compose.yaml")))
+
+                mock_cmd.side_effect = None
+                mock_cmd.return_value = (0, "", "")
+                with self.assertRaises(FileExistsError):
+                    server_agent._deploy_new_stack(
+                        "nginx-demo",
+                        "services:\n  web:\n    image: nginx:alpine\n",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

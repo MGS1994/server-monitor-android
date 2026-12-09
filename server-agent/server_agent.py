@@ -34,7 +34,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.11.0"
+AGENT_VERSION = "2.12.0"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -44,6 +44,9 @@ READ_ONLY = os.environ.get("READ_ONLY", "false").strip().lower() in ("1", "true"
 DISABLE_EXEC = os.environ.get("DISABLE_EXEC", "false").strip().lower() in ("1", "true", "yes")
 ALLOW_EXEC = os.environ.get("ALLOW_EXEC", "false").strip().lower() in ("1", "true", "yes")
 EXEC_ENABLED = ALLOW_EXEC and not DISABLE_EXEC and not READ_ONLY
+ALLOW_STACK_DEPLOY = os.environ.get("ALLOW_STACK_DEPLOY", "false").strip().lower() in ("1", "true", "yes")
+STACK_DEPLOY_ENABLED = ALLOW_STACK_DEPLOY and not READ_ONLY
+STACKS_DIR = os.environ.get("STACKS_DIR", "").strip()
 BACKUP_RETENTION_COUNT = max(1, int(os.environ.get("BACKUP_RETENTION_COUNT", "5")))
 ALLOW_INSECURE_NO_AUTH = os.environ.get("ALLOW_INSECURE_NO_AUTH", "false").strip().lower() in ("1", "true", "yes")
 ALLOW_UNSIGNED_AGENT_UPDATE = os.environ.get("ALLOW_UNSIGNED_AGENT_UPDATE", "false").strip().lower() in ("1", "true", "yes")
@@ -1633,6 +1636,157 @@ def _save_compose_file(project, content, apply_changes=False):
     return f"Saved {os.path.basename(compose_file)}"
 
 
+_SENSITIVE_MOUNT_PREFIXES = (
+    "/etc",
+    "/root",
+    "/var/run/docker.sock",
+    "/run/docker.sock",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+)
+
+
+def _resolve_stacks_dir():
+    if STACKS_DIR:
+        return os.path.realpath(os.path.expanduser(STACKS_DIR))
+    if os.path.isdir("/opt/stacks") and os.access("/opt/stacks", os.W_OK):
+        return os.path.realpath("/opt/stacks")
+    return os.path.realpath(os.path.expanduser("~/stacks"))
+
+
+def _is_sensitive_host_path(host_path):
+    p = host_path.strip().strip("\"'")
+    if not p.startswith("/"):
+        return False
+    norm = os.path.normpath(p)
+    if norm == "/":
+        return True
+    for prefix in _SENSITIVE_MOUNT_PREFIXES:
+        if norm == prefix or norm.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def _validate_compose_security_policy(content):
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Compose content cannot be empty")
+    if len(content.encode("utf-8")) > 512 * 1024:
+        raise ValueError("Compose content exceeds 512 KB limit")
+
+    lines = content.splitlines()
+    in_cap_add = False
+    cap_add_indent = 0
+    in_volumes = False
+    volumes_indent = 0
+
+    for raw_line in lines:
+        stripped = raw_line.split("#", 1)[0].rstrip()
+        if not stripped.strip():
+            continue
+        indent = len(stripped) - len(stripped.lstrip(" "))
+        text = stripped.strip()
+
+        if in_cap_add and indent <= cap_add_indent and not text.startswith("-"):
+            in_cap_add = False
+        if in_volumes and indent <= volumes_indent and not text.startswith("-"):
+            in_volumes = False
+
+        if re.match(r"^privileged\s*:\s*[\"']?true[\"']?$", text, re.IGNORECASE):
+            raise ValueError("Security policy blocked: privileged: true is not allowed")
+
+        m_ns = re.match(r"^(network_mode|pid|ipc|uts|userns_mode)\s*:\s*[\"']?host[\"']?$", text, re.IGNORECASE)
+        if m_ns:
+            raise ValueError(f"Security policy blocked: {m_ns.group(1)}: host is not allowed")
+
+        if re.match(r"^cap_add\s*:", text, re.IGNORECASE):
+            in_cap_add = True
+            cap_add_indent = indent
+            after = text.split(":", 1)[1].strip()
+            if re.search(r"\b(SYS_ADMIN|ALL)\b", after, re.IGNORECASE):
+                raise ValueError("Security policy blocked: dangerous cap_add (SYS_ADMIN/ALL) is not allowed")
+            continue
+
+        if in_cap_add and text.startswith("-"):
+            cap_val = text[1:].strip().strip("\"'")
+            if cap_val.upper() in ("SYS_ADMIN", "ALL"):
+                raise ValueError(f"Security policy blocked: cap_add {cap_val} is not allowed")
+
+        if re.match(r"^volumes\s*:", text, re.IGNORECASE):
+            in_volumes = True
+            volumes_indent = indent
+            continue
+
+        if in_volumes and text.startswith("-"):
+            item = text[1:].strip()
+            if item.startswith("source:"):
+                src = item.split(":", 1)[1].strip()
+                if _is_sensitive_host_path(src):
+                    raise ValueError(f"Security policy blocked: sensitive host mount '{src}' is not allowed")
+            elif ":" in item:
+                host_part = item.split(":", 1)[0].strip()
+                if _is_sensitive_host_path(host_part):
+                    raise ValueError(f"Security policy blocked: sensitive host mount '{host_part}' is not allowed")
+
+        m_src = re.match(r"^source\s*:\s*(.+)$", text, re.IGNORECASE)
+        if in_volumes and m_src:
+            src = m_src.group(1).strip()
+            if _is_sensitive_host_path(src):
+                raise ValueError(f"Security policy blocked: sensitive host mount '{src}' is not allowed")
+
+
+def _deploy_new_stack(project, content):
+    if READ_ONLY:
+        raise PermissionError("Agent is in read-only mode")
+    if not ALLOW_STACK_DEPLOY:
+        raise PermissionError("Stack deployment is disabled by default (set ALLOW_STACK_DEPLOY=true to enable)")
+    if not project or project == "Standalone" or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", project):
+        raise ValueError("Invalid stack name (use 1-64 alphanumeric, dot, underscore, or hyphen characters)")
+
+    _validate_compose_security_policy(content)
+
+    rc_ps, out_ps, _ = run_cmd(
+        ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Names}}"],
+        timeout=8,
+    )
+    if rc_ps == 0 and any(line.strip() for line in out_ps.splitlines()):
+        raise FileExistsError(f"Stack '{project}' already exists")
+
+    base_dir = _resolve_stacks_dir()
+    os.makedirs(base_dir, exist_ok=True)
+    stack_dir = os.path.realpath(os.path.join(base_dir, project))
+    if os.path.commonpath([base_dir, stack_dir]) != base_dir or stack_dir == base_dir:
+        raise ValueError("Invalid stack path")
+    if os.path.exists(stack_dir):
+        raise FileExistsError(f"Stack directory already exists: {stack_dir}")
+
+    os.makedirs(stack_dir, exist_ok=False)
+    compose_file = os.path.join(stack_dir, "compose.yaml")
+    tmp_path = os.path.join(stack_dir, f".compose.tmp.{os.getpid()}.yaml")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        rc_cfg, _, err_cfg = run_cmd(["docker", "compose", "-f", tmp_path, "config", "-q"], timeout=20, cwd=stack_dir)
+        if rc_cfg != 0:
+            raise ValueError(f"Compose validation failed: {err_cfg or 'invalid syntax'}")
+        os.replace(tmp_path, compose_file)
+        rc_up, _, err_up = run_cmd(["docker", "compose", "-f", compose_file, "up", "-d"], timeout=180, cwd=stack_dir)
+        if rc_up != 0:
+            raise RuntimeError(err_up or "docker compose up -d failed")
+    except Exception:
+        shutil.rmtree(stack_dir, ignore_errors=True)
+        raise
+
+    refresh_snapshot_cache()
+    return {"message": f"Deployed stack {project}", "project": project, "path": compose_file}
+
+
 def control_compose_stack(project, action):
     if not re.match(r"^[a-zA-Z0-9._-]+$", project):
         raise ValueError("Invalid compose project name")
@@ -2255,6 +2409,29 @@ class AgentHandler(BaseHTTPRequestHandler):
                 self._audit(f"systemd_{action}", unit)
                 msg = control_systemd_service(unit, action)
                 return self._send_json(200, {"message": msg})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/stacks/deploy":
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length <= 0 or length > 600_000:
+                    return self._send_json(400, {"error": "Invalid compose payload size"})
+                raw_body = self.rfile.read(length).decode("utf-8")
+                payload = json.loads(raw_body)
+                if not isinstance(payload, dict):
+                    return self._send_json(400, {"error": "JSON object required"})
+                project = str(payload.get("project", "") or "").strip()
+                content = payload.get("content", "")
+                self._audit("stack_deploy", project)
+                res = _deploy_new_stack(project, content)
+                return self._send_json(200, res)
+            except PermissionError as e:
+                return self._send_json(403, {"error": str(e)})
+            except FileExistsError as e:
+                return self._send_json(409, {"error": str(e)})
             except ValueError as e:
                 return self._send_json(400, {"error": str(e)})
             except Exception as e:

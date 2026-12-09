@@ -2,6 +2,11 @@
 
 All notable changes to **Server Monitor** are documented here.
 
+## [2.12.0] - 2026-12-09
+### Added
+- **Deploy New Stack & Service Wizard (`+ Stack`)**: Deploy new Docker Compose stacks directly from the Services tab using **Quick Form**, **Homelab App Presets** (Uptime Kuma, Vaultwarden, Pi-hole, Jellyfin, Nginx), or raw **YAML**.
+- **Security Guardrails (`ALLOW_STACK_DEPLOY=false` by default)**: Stack deployment is opt-in via `/etc/server-monitor/agent.env`, enforces `realpath` containment inside `STACKS_DIR`, validates syntax with `docker compose config -q`, and blocks dangerous directives (`privileged: true`, host namespaces, `SYS_ADMIN`/`ALL`, and sensitive host mounts).
+
 ## [2.11.0] - 2026-12-09
 ### Added
 - **Versioned `/config` Backups & Retention**: Timestamped `<service>-<YYYYMMDD-HHMMSS>.tar.gz` archives with automatic `BACKUP_RETENTION_COUNT` (default `5`) pruning and snapshot selection in the Restore dialog.

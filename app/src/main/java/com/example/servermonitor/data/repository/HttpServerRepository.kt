@@ -551,6 +551,17 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun deployNewStack(project: String, content: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("project", project)
+                put("content", content)
+            }
+            val json = requestJson("POST", "$baseUrl/api/stacks/deploy", readTimeoutSec = 180, jsonBody = body.toString())
+            json.optString("message", "Deployed stack $project")
+        }
+    }
+
     override suspend fun majorUpgradeService(serviceId: String, targetTag: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
         runCatching {
             val body = JSONObject().put("targetTag", targetTag)

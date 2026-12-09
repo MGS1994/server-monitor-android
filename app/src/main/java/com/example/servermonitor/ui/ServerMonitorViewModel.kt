@@ -115,7 +115,9 @@ data class ServerMonitorUiState(
     val composeEditorProject: String? = null,
     val composeEditorInfo: com.example.servermonitor.data.model.ComposeFileInfo? = null,
     val isLoadingCompose: Boolean = false,
-    val isSavingCompose: Boolean = false
+    val isSavingCompose: Boolean = false,
+    val showDeployStackDialog: Boolean = false,
+    val isDeployingStack: Boolean = false
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -1362,6 +1364,45 @@ class ServerMonitorViewModel(
 
     fun dismissComposeEditor() {
         _uiState.update { it.copy(composeEditorProject = null, composeEditorInfo = null, isLoadingCompose = false, isSavingCompose = false) }
+    }
+
+    fun openDeployStackDialog() {
+        _uiState.update { it.copy(showDeployStackDialog = true) }
+    }
+
+    fun dismissDeployStackDialog() {
+        _uiState.update { it.copy(showDeployStackDialog = false, isDeployingStack = false) }
+    }
+
+    fun deployNewStack(project: String, content: String) {
+        if (_uiState.value.isDeployingStack) return
+        val trimmedProject = project.trim()
+        if (trimmedProject.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Stack name is required") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDeployingStack = true) }
+            repository.deployNewStack(trimmedProject, content)
+                .onSuccess { msg ->
+                    _uiState.update {
+                        it.copy(
+                            isDeployingStack = false,
+                            showDeployStackDialog = false,
+                            snackbarMessage = msg
+                        )
+                    }
+                    refresh()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isDeployingStack = false,
+                            snackbarMessage = err.message ?: "Failed to deploy stack"
+                        )
+                    }
+                }
+        }
     }
 
     fun rotateAgentToken() {

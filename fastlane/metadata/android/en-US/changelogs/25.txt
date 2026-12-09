@@ -1,0 +1,2 @@
+- Deploy New Stack & Service Wizard (+ Stack) with Quick Form, Homelab App Presets, and raw YAML editor.
+- Opt-in agent security guardrails (ALLOW_STACK_DEPLOY=false by default), STACKS_DIR containment, docker compose config -q validation, and dangerous-directive blocking.

@@ -759,6 +759,14 @@ fun ServerDashboardScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (!readOnly && uiState.serverConfig.connectionMode == ConnectionMode.AGENT) {
+                                            OutlinedButton(
+                                                onClick = viewModel::openDeployStackDialog,
+                                                shape = RoundedCornerShape(50),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(38.dp)
+                                            ) {
+                                                Text("+ Stack", maxLines = 1, softWrap = false)
+                                            }
                                             Surface(
                                                 color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
                                                 shape = CircleShape,
@@ -1412,6 +1420,14 @@ fun ServerDashboardScreen(
             readOnly = readOnly,
             onSave = viewModel::saveComposeFile,
             onDismiss = viewModel::dismissComposeEditor
+        )
+    }
+
+    if (uiState.showDeployStackDialog) {
+        com.example.servermonitor.ui.components.DeployStackDialog(
+            isDeploying = uiState.isDeployingStack,
+            onDeploy = viewModel::deployNewStack,
+            onDismiss = viewModel::dismissDeployStackDialog
         )
     }
 

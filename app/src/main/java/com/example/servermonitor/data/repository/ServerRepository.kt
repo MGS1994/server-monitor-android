@@ -62,6 +62,8 @@ interface ServerRepository {
         Result.failure(UnsupportedOperationException("Compose editor requires Server Agent mode"))
     suspend fun saveComposeFile(project: String, content: String, apply: Boolean): Result<String> =
         Result.failure(UnsupportedOperationException("Compose editor requires Server Agent mode"))
+    suspend fun deployNewStack(project: String, content: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Stack deployment requires Server Agent mode"))
     suspend fun fetchSmartDrives(): Result<List<com.example.servermonitor.data.model.SmartDriveInfo>> =
         Result.success(emptyList())
     suspend fun fetchSystemdUnits(): Result<List<com.example.servermonitor.data.model.SystemdUnitInfo>> =
