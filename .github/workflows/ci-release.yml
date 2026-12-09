@@ -1,0 +1,157 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish GitHub Release for current versionName"
+        type: boolean
+        default: false
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run server-agent syntax & security regression tests
+        run: |
+          python3 -m py_compile server-agent/server_agent.py
+          bash -n server-agent/install.sh
+          python3 -m unittest discover -s server-agent/tests -v
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Read app version metadata
+        id: meta
+        run: |
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Android unit tests
+        run: ./gradlew --no-daemon testGithubDebugUnitTest
+
+      - name: Decode release keystore and properties
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Missing KEYSTORE_BASE64 secret"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          cat > keystore.properties <<EOF
+          storeFile=release.keystore
+          storePassword=${KEYSTORE_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASSWORD}
+          EOF
+
+      - name: Build R8-minified signed release APK
+        if: github.event_name != 'pull_request'
+        run: ./gradlew --no-daemon assembleGithubRelease
+
+      - name: Prepare release artifacts & SHA256SUMS.txt
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p release-dist
+          cp app/build/outputs/apk/github/release/server-monitor-v*.apk release-dist/
+          (cd release-dist && sha256sum server-monitor-v*.apk > SHA256SUMS.txt)
+          cp server-agent/server_agent.py release-dist/
+          if [ -f server-agent/server_agent.py.sig ]; then
+            cp server-agent/server_agent.py.sig release-dist/
+          fi
+          ls -lh release-dist/
+
+      - name: Clean up keystore files
+        if: always() && github.event_name != 'pull_request'
+        run: rm -f app/release.keystore keystore.properties
+
+      - name: Upload build artifacts
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-monitor-release
+          path: release-dist/
+          retention-days: 14
+
+  release:
+    needs: test-and-build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: server-monitor-release
+          path: release-dist/
+
+      - name: Prepare release notes from Fastlane changelog
+        id: notes
+        run: |
+          VERSION_NAME="${{ needs.test-and-build.outputs.version_name }}"
+          VERSION_CODE="${{ needs.test-and-build.outputs.version_code }}"
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [[ "$TAG_NAME" != v* ]]; then
+            TAG_NAME="v${VERSION_NAME}"
+          fi
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          CHANGELOG_FILE="fastlane/metadata/android/en-US/changelogs/${VERSION_CODE}.txt"
+          {
+            echo "## What's New in ${TAG_NAME}"
+            echo ""
+            if [ -f "$CHANGELOG_FILE" ]; then
+              cat "$CHANGELOG_FILE"
+              echo ""
+            fi
+            echo "### Checksums"
+            echo '```'
+            cat release-dist/SHA256SUMS.txt
+            echo '```'
+          } > /tmp/release_body.md
+
+      - name: Create & Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.notes.outputs.tag_name }}
+          name: Server Monitor ${{ steps.notes.outputs.tag_name }}
+          body_path: /tmp/release_body.md
+          generate_release_notes: true
+          draft: false
+          files: |
+            release-dist/server-monitor-v*.apk
+            release-dist/SHA256SUMS.txt
+            release-dist/server_agent.py
+            release-dist/server_agent.py.sig
