@@ -2,12 +2,12 @@ Server Monitor is a privacy-first, open-source Material 3 Android app to monitor
 
 Key Features:
 • Dual Connection Modes: Connect via the lightweight zero-dependency Python agent (server_agent.py) or completely agentless over SSH (password or Ed25519/RSA key) with Trust-On-First-Use (TOFU) host key verification.
-• LAN-to-Tailscale Auto-Failover: Configure a primary LAN URL and fallback Tailscale URL per profile for seamless switching when leaving home Wi-Fi.
-• Real-Time Telemetry & History: Live CPU, Memory, Network RX/TX, multi-drive Storage, and 1h / 24h / 7d SQLite/Room sparkline charts.
-• Docker & Compose Stack Management: Group containers by Compose project, start/stop/restart/update whole stacks, spot OOM-risk containers, and get cascade-restart dependency warnings.
-• Safe Mode & Verified Backups: Preview destructive actions (Remove Container, Delete Image/Volume, Restore Backup, and Disk Cleanup including selectable backup files) with optional Biometric/PIN lock and transactional, path-safe backup verification.
-• Host Observability: Inspect S.M.A.R.T. drive health & temps, manage systemd units + journalctl logs, run read-only Host Quick Actions, and wake sleeping servers via Wake-on-LAN (WoL).
-• Background Health Alerts & Incident Timeline: Periodic WorkManager checks notify you of high CPU/RAM/Disk, OOM kills, or unhealthy containers and record a local Incident Timeline.
+• Silent LAN-to-Tailscale Failover: Configure a primary LAN URL and fallback Tailscale URL per profile for seamless switching without noisy timeout pop-ups.
+• Real-Time Telemetry, Storage & S.M.A.R.T. Health: Live CPU, Memory, Network RX/TX, multi-drive Storage, S.M.A.R.T. drive health & temps on Overview, and 1h / 24h / 7d SQLite/Room sparkline charts.
+• Branded Homelab App Icons & Live Progress: Crisp vector icons and formatted names (Sonarr, Jellyfin, qBittorrent, Pi-hole, Uptime Kuma, etc.) plus live step-by-step progress cards for Updates, Stack Deploys, Safe Removal, and Disk Cleanup.
+• Deploy New Stack Wizard & Compose Editor: Deploy new Compose stacks via Quick Form, Smart Presets, or raw YAML with automatic host port conflict detection, docker compose config -q validation, and dangerous-directive policy guardrails (opt-in ALLOW_STACK_DEPLOY=true).
+• Safe Mode & Verified Backups: Versioned /config backups verified with tar -tzf, snapshot restore, optional Biometric/PIN lock, and safe service removal with optional backup-before-delete & scoped data cleanup.
+• Host Observability & Alerts: Manage systemd units + journalctl logs, run read-only Host Quick Actions, wake servers via Wake-on-LAN (WoL), and get WorkManager health & OOM alerts with an Incident Timeline.
 
 Privacy:
 All server URLs, bearer tokens, SSH keys, and metrics stay strictly on your device in EncryptedSharedPreferences and local Room storage.
