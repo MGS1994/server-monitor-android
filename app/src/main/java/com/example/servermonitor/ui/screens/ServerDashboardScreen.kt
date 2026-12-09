@@ -2,6 +2,7 @@ package com.example.servermonitor.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -85,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.servermonitor.data.model.ServerHealth
 import com.example.servermonitor.data.model.ServiceStatus
 import com.example.servermonitor.data.model.resolveWebUiUrl
 import com.example.servermonitor.data.repository.ConnectionMode
@@ -182,7 +185,7 @@ fun ServerDashboardScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .androidx.compose.foundation.layout.statusBarsPadding()
+                    .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Surface(
