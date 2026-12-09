@@ -71,6 +71,7 @@ fun OperationProgressCard(
     val title = when (job.kind) {
         "deploy" -> "Deploying ${job.target}"
         "remove" -> "Removing ${formatServiceDisplayName(job.target)}"
+        "cleanup" -> "Disk Cleanup"
         else -> "Updating ${formatServiceDisplayName(job.target)}"
     }
 
@@ -101,7 +102,7 @@ fun OperationProgressCard(
                         text = job.error ?: job.message ?: job.detail,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isFailed) StatusColors.stopped else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = if (isDone && job.kind == "cleanup") 6 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

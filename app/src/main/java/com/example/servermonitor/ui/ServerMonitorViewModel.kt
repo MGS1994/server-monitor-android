@@ -1248,26 +1248,54 @@ class ServerMonitorViewModel(
         if (itemIds.isEmpty() || _uiState.value.isExecutingDiskCleanup) return
         _uiState.update { it.copy(isExecutingDiskCleanup = true) }
         viewModelScope.launch {
-            repository.executeDiskCleanup(itemIds)
-                .onSuccess { msg ->
-                    _uiState.update {
-                        it.copy(
-                            isExecutingDiskCleanup = false,
-                            showDiskCleanupDialog = false,
-                            diskCleanupPreview = null,
-                            snackbarMessage = msg
+            val startRes = repository.startDiskCleanupJob(itemIds)
+            if (startRes.isSuccess) {
+                val jobId = startRes.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        isExecutingDiskCleanup = false,
+                        showDiskCleanupDialog = false,
+                        diskCleanupPreview = null,
+                        activeOperationJob = com.example.servermonitor.data.model.AgentJobProgress(
+                            id = jobId,
+                            kind = "cleanup",
+                            target = "Disk Cleanup",
+                            status = "running",
+                            step = 0,
+                            steps = listOf("Prepare cleanup", "Prune selected items", "Vacuum logs/backups", "Refresh disk metrics"),
+                            detail = "Starting cleanup..."
                         )
-                    }
-                    refresh()
+                    )
                 }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(
-                            isExecutingDiskCleanup = false,
-                            snackbarMessage = err.message ?: "Disk cleanup failed"
-                        )
+                repository.streamJobProgress(jobId).collect { progress ->
+                    _uiState.update { it.copy(activeOperationJob = progress) }
+                    if (progress.status == "done") {
+                        refresh()
+                        refreshDockerResources()
                     }
                 }
+            } else {
+                repository.executeDiskCleanup(itemIds)
+                    .onSuccess { msg ->
+                        _uiState.update {
+                            it.copy(
+                                isExecutingDiskCleanup = false,
+                                showDiskCleanupDialog = false,
+                                diskCleanupPreview = null,
+                                snackbarMessage = msg
+                            )
+                        }
+                        refresh()
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(
+                                isExecutingDiskCleanup = false,
+                                snackbarMessage = err.message ?: "Disk cleanup failed"
+                            )
+                        }
+                    }
+            }
         }
     }
 

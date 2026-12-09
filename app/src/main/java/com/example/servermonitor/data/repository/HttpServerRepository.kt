@@ -196,12 +196,14 @@ class HttpServerRepository(
                 t: Throwable?,
                 response: Response?
             ) {
-                // If primary fails and a fallback URL exists, try switching silently before reporting failure
                 val alt = if (targetBase == baseUrl && fallbackBaseUrl.isNotBlank()) fallbackBaseUrl
                 else if (targetBase == fallbackBaseUrl && baseUrl.isNotBlank()) baseUrl
                 else ""
                 if (alt.isNotBlank()) {
                     activeBaseUrl = alt
+                    // Switch silently to fallback/primary without flashing transient snackbar
+                    close()
+                    return
                 }
                 val err = t ?: IOException("SSE HTTP ${response?.code ?: "error"}")
                 trySend(Result.failure(err))
@@ -604,6 +606,14 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun startDiskCleanupJob(itemIds: List<String>): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("itemIds", JSONArray(itemIds))
+            val json = requestJson("POST", "$baseUrl/api/disk-cleanup/execute/start", readTimeoutSec = 20, jsonBody = body.toString())
+            json.getString("jobId")
+        }
+    }
+
     override fun streamJobProgress(jobId: String): Flow<com.example.servermonitor.data.model.AgentJobProgress> = callbackFlow {
         val targetBase = activeBaseUrl.ifBlank { baseUrl }
         val reqBuilder = Request.Builder()
@@ -838,6 +848,8 @@ class HttpServerRepository(
         }
     }
 
+    private class HttpStatusException(val code: Int, message: String) : IOException(message)
+
     private fun requestJson(
         method: String,
         urlString: String,
@@ -851,6 +863,9 @@ class HttpServerRepository(
         }
         return try {
             executeJsonRequest(method, resolvedUrl, readTimeoutSec, jsonBody)
+        } catch (e: HttpStatusException) {
+            // Do not mask 4xx/5xx server responses with fallback URL connection errors
+            throw e
         } catch (e: IOException) {
             val altBase = if (activeBaseUrl == baseUrl && fallbackBaseUrl.isNotBlank()) {
                 fallbackBaseUrl
@@ -897,7 +912,7 @@ class HttpServerRepository(
         callClient.newCall(builder.build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IOException("HTTP ${response.code}: ${body.ifBlank { response.message }}")
+                throw HttpStatusException(response.code, "HTTP ${response.code}: ${body.ifBlank { response.message }}")
             }
             return JSONObject(body.ifBlank { "{}" })
         }

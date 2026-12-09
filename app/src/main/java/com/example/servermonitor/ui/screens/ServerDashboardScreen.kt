@@ -466,10 +466,17 @@ fun ServerDashboardScreen(
                 uiState.serverConfig.normalizedBaseUrl
             }
             val listState = rememberLazyListState()
+            var hostSubTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     val collapsedStacks = remember { mutableStateMapOf<String, Boolean>() }
 
             LaunchedEffect(listState.isScrollInProgress) {
                 viewModel.setScrolling(listState.isScrollInProgress)
+            }
+
+            LaunchedEffect(uiState.activeOperationJob?.id) {
+                val job = uiState.activeOperationJob ?: return@LaunchedEffect
+                selectedNavTab = if (job.kind == "cleanup") 2 else 1
+                listState.animateScrollToItem(0)
             }
 
             PullToRefreshBox(
@@ -719,7 +726,10 @@ fun ServerDashboardScreen(
                                         selectedNavTab = 1
                                     },
                                     onOpenTopConsumer = { topService?.let { viewModel.selectService(it.id) } },
-                                    onOpenSmartSection = { selectedNavTab = 3 },
+                                    onOpenSmartSection = {
+                                        hostSubTab = 2
+                                        selectedNavTab = 3
+                                    },
                                     onPruneDockerImages = viewModel::openDiskCleanupPreview,
                                     onOpenHostTools = { selectedNavTab = 3 },
                                     onOpenDockerResources = { selectedNavTab = 2 }
@@ -942,7 +952,7 @@ fun ServerDashboardScreen(
                                     }
                                 }
 
-                                uiState.activeOperationJob?.let { job ->
+                                uiState.activeOperationJob?.takeIf { it.kind != "cleanup" }?.let { job ->
                                     com.example.servermonitor.ui.components.OperationProgressCard(
                                         job = job,
                                         onRetry = viewModel::retryFailedOperation,
@@ -1214,6 +1224,16 @@ fun ServerDashboardScreen(
                     }
 
                     if (selectedNavTab == 2) {
+                        val cleanupJob = uiState.activeOperationJob?.takeIf { it.kind == "cleanup" }
+                        if (cleanupJob != null) {
+                            item(key = "docker_cleanup_progress") {
+                                com.example.servermonitor.ui.components.OperationProgressCard(
+                                    job = cleanupJob,
+                                    onRetry = viewModel::openDiskCleanupPreview,
+                                    onDismiss = viewModel::dismissOperationJob
+                                )
+                            }
+                        }
                         item(key = "docker_tab") {
                             DockerResourcesContent(
                                 resources = uiState.dockerResources,
@@ -1249,7 +1269,9 @@ fun ServerDashboardScreen(
                                 readOnly = readOnly,
                                 onControlSystemd = viewModel::controlSystemdUnit,
                                 onViewSystemdLogs = viewModel::openSystemdLogs,
-                                onRunQuickCommand = viewModel::runQuickHostCommand
+                                onRunQuickCommand = viewModel::runQuickHostCommand,
+                                selectedTabOverride = hostSubTab,
+                                onSelectTabOverride = { hostSubTab = it }
                             )
                         }
                     }

@@ -70,6 +70,8 @@ interface ServerRepository {
         Result.failure(UnsupportedOperationException("Live job progress requires Server Agent mode"))
     suspend fun startRemoveServiceJob(serviceId: String, backupFirst: Boolean = false, deleteData: Boolean = false): Result<String> =
         Result.failure(UnsupportedOperationException("Live removal progress requires Server Agent mode"))
+    suspend fun startDiskCleanupJob(itemIds: List<String>): Result<String> =
+        Result.failure(UnsupportedOperationException("Live cleanup progress requires Server Agent mode"))
     fun streamJobProgress(jobId: String): Flow<com.example.servermonitor.data.model.AgentJobProgress> =
         kotlinx.coroutines.flow.emptyFlow()
     suspend fun fetchUsedHostPorts(): Result<List<Int>> =

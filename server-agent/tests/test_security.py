@@ -375,6 +375,23 @@ class SecurityRegressionTests(unittest.TestCase):
                 server_agent._remove_service_with_cleanup("ext", backup_first=False, delete_data=True)
                 self.assertTrue(os.path.exists(outside_dir))
 
+    def test_cleanup_summary_and_broader_config_mount(self):
+        import json
+        self.assertEqual(
+            server_agent._summarize_cleanup_item("unused_images", 0, "deleted: sha256:abc\nTotal reclaimed space: 83.71MB\n", ""),
+            "Unused images: freed 83.71MB",
+        )
+        self.assertEqual(
+            server_agent._summarize_cleanup_item("journal_logs", 0, "", "Failed to delete archived journal: Permission denied"),
+            "Journal logs: skipped (requires root/adm)",
+        )
+        fake_inspect = json.dumps([{
+            "Mounts": [{"Type": "bind", "Source": "/DATA/AppData/nginx/html", "Destination": "/usr/share/nginx/html", "RW": False}],
+            "Config": {"Labels": {}},
+        }])
+        with mock.patch.object(server_agent, "run_cmd", return_value=(0, fake_inspect, "")):
+            self.assertEqual(server_agent._find_config_mount("nginx"), "/DATA/AppData/nginx/html")
+
 
 if __name__ == "__main__":
     unittest.main()

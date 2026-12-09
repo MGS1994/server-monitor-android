@@ -34,7 +34,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "3.0.0"
+AGENT_VERSION = "3.0.1"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -987,14 +987,36 @@ def _find_config_mount(service_id):
     if not data:
         return None
     mounts = data[0].get("Mounts") or []
-    # Prefer /config bind mount, otherwise first writable bind mount under /home, /mnt, /opt, or /srv
+    # Prefer /config bind mount, otherwise writable/config bind mount under homelab paths
     for m in mounts:
         if m.get("Type") == "bind" and m.get("Destination") == "/config" and m.get("Source"):
             return m["Source"]
+    allowed_prefixes = ("/home/", "/mnt/", "/opt/", "/srv/", "/DATA/", "/var/")
+    excluded_prefixes = ("/var/run/docker.sock", "/run/docker.sock", "/var/lib/docker")
     for m in mounts:
-        src = m.get("Source") or ""
-        if m.get("Type") == "bind" and m.get("RW", True) and src.startswith(("/home/", "/mnt/", "/opt/", "/srv/")):
+        src = (m.get("Source") or "").strip()
+        if (
+            m.get("Type") == "bind"
+            and m.get("RW", True)
+            and src.startswith(allowed_prefixes)
+            and not src.startswith(excluded_prefixes)
+        ):
             return src
+    for m in mounts:
+        src = (m.get("Source") or "").strip()
+        if (
+            m.get("Type") == "bind"
+            and src.startswith(allowed_prefixes)
+            and not src.startswith(excluded_prefixes)
+        ):
+            return src
+    labels = (data[0].get("Config") or {}).get("Labels") or {}
+    working_dir = (labels.get("com.docker.compose.project.working_dir") or "").strip()
+    if working_dir and os.path.isdir(working_dir):
+        base_dir = _resolve_stacks_dir()
+        real_wd = os.path.realpath(working_dir)
+        if os.path.commonpath([base_dir, real_wd]) == base_dir and real_wd != base_dir:
+            return real_wd
     return None
 
 
@@ -1458,6 +1480,77 @@ def get_disk_cleanup_preview():
         "totalReclaimableBytes": total_cleanable,
         "totalReclaimableFormatted": _format_bytes(total_cleanable),
     }
+
+
+def _summarize_cleanup_item(item_id, rc, out, err):
+    label_map = {
+        "dangling_images": "Dangling images",
+        "unused_images": "Unused images",
+        "stopped_containers": "Stopped containers",
+        "unused_volumes": "Unused volumes",
+        "build_cache": "Build cache",
+        "journal_logs": "Journal logs",
+    }
+    label = label_map.get(item_id, item_id)
+    combined = f"{out or ''}\n{err or ''}".strip()
+    m_reclaimed = re.search(r"Total reclaimed space:\s*([0-9.]+\s*[kKmMgGtT]?B)", combined)
+    if item_id == "journal_logs" and "Permission denied" in combined:
+        return f"{label}: skipped (requires root/adm)"
+    if rc != 0:
+        return f"{label}: failed ({(err or out or 'error').splitlines()[0][:80]})"
+    if m_reclaimed:
+        return f"{label}: freed {m_reclaimed.group(1)}"
+    deleted_count = sum(1 for line in combined.splitlines() if line.strip().startswith("deleted:"))
+    if deleted_count > 0:
+        return f"{label}: {deleted_count} item(s) removed"
+    return f"{label}: cleaned"
+
+
+def _execute_disk_cleanup_job(item_ids, progress_cb=None):
+    summaries = []
+    total = max(1, len(item_ids))
+    for idx, item_id in enumerate(item_ids):
+        step_idx = min(idx, 2)
+        if progress_cb:
+            progress_cb(step_idx, f"Cleaning {item_id.replace('_', ' ')}...")
+        if item_id == "dangling_images":
+            rc, out, err = run_cmd(["docker", "image", "prune", "-f"], timeout=60)
+            summaries.append(_summarize_cleanup_item(item_id, rc, out, err))
+        elif item_id == "unused_images":
+            rc, out, err = run_cmd(["docker", "image", "prune", "-a", "-f"], timeout=120)
+            summaries.append(_summarize_cleanup_item(item_id, rc, out, err))
+        elif item_id == "stopped_containers":
+            rc, out, err = run_cmd(["docker", "container", "prune", "-f"], timeout=60)
+            summaries.append(_summarize_cleanup_item(item_id, rc, out, err))
+        elif item_id == "unused_volumes":
+            rc, out, err = run_cmd(["docker", "volume", "prune", "-f"], timeout=60)
+            summaries.append(_summarize_cleanup_item(item_id, rc, out, err))
+        elif item_id == "build_cache":
+            rc, out, err = run_cmd(["docker", "builder", "prune", "-f"], timeout=60)
+            summaries.append(_summarize_cleanup_item(item_id, rc, out, err))
+        elif item_id == "journal_logs":
+            rc, out, err = run_cmd(["journalctl", "--vacuum-time=7d"], timeout=30)
+            summaries.append(_summarize_cleanup_item(item_id, rc, out, err))
+        elif item_id == "backup_files":
+            removed = 0
+            freed = 0
+            agent_bak = f"{os.path.abspath(__file__)}.bak"
+            if os.path.isfile(agent_bak):
+                freed += os.path.getsize(agent_bak)
+                os.remove(agent_bak)
+                removed += 1
+            if os.path.isdir(_BACKUP_DIR):
+                for fname in os.listdir(_BACKUP_DIR):
+                    fpath = os.path.join(_BACKUP_DIR, fname)
+                    if os.path.isfile(fpath) and (fname.endswith(".tar.gz") or fname.endswith(".bak")):
+                        freed += os.path.getsize(fpath)
+                        os.remove(fpath)
+                        removed += 1
+            summaries.append(f"Old backups: removed {removed} file(s), freed {freed / (1024 * 1024):.1f} MB")
+    if progress_cb:
+        progress_cb(3 if total >= 1 else 2, "Refreshing disk metrics...")
+    refresh_snapshot_cache()
+    return summaries
 
 
 def execute_disk_cleanup(item_ids):
@@ -1996,6 +2089,22 @@ def _execute_service_update(service_id, create_backup=False, progress_cb=None):
             _update_cache[cur_img] = (time.time(), None)
 
 
+def _safe_rmtree_with_docker_fallback(target_dir):
+    try:
+        shutil.rmtree(target_dir)
+    except PermissionError:
+        # Root-owned container files (e.g., ./data) cannot be deleted by non-root agent;
+        # clean contents via an ephemeral container, then remove the empty directory.
+        rc, _, err = run_cmd(
+            ["docker", "run", "--rm", "-v", f"{target_dir}:/cleanup", "alpine", "sh", "-c", "rm -rf /cleanup/* /cleanup/.[!.]* /cleanup/..?*"],
+            timeout=30,
+        )
+        if rc != 0:
+            raise PermissionError(f"Permission denied removing {target_dir} ({err or 'root-owned files'})")
+        if os.path.isdir(target_dir):
+            shutil.rmtree(target_dir)
+
+
 def _remove_service_with_cleanup(service_id, backup_first=False, delete_data=False, progress_cb=None):
     if READ_ONLY:
         raise PermissionError("Agent is in read-only mode")
@@ -2033,12 +2142,12 @@ def _remove_service_with_cleanup(service_id, backup_first=False, delete_data=Fal
                     timeout=6,
                 )
                 if rc_left == 0 and not any(x.strip() for x in out_left.splitlines()):
-                    shutil.rmtree(real_compose, ignore_errors=True)
+                    _safe_rmtree_with_docker_fallback(real_compose)
                     deleted_paths.append(real_compose)
         if config_mount and os.path.isdir(config_mount):
             real_cfg = os.path.realpath(config_mount)
             if os.path.commonpath([base_dir, real_cfg]) == base_dir and real_cfg != base_dir:
-                shutil.rmtree(real_cfg, ignore_errors=True)
+                _safe_rmtree_with_docker_fallback(real_cfg)
                 deleted_paths.append(real_cfg)
 
     if progress_cb:
@@ -2828,6 +2937,36 @@ class AgentHandler(BaseHTTPRequestHandler):
             except LookupError as e:
                 return self._send_json(404, {"error": str(e)})
             except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/disk-cleanup/execute/start":
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw_body = self.rfile.read(min(length, 65536)).decode("utf-8", errors="replace") if length > 0 else "{}"
+                payload = json.loads(raw_body or "{}")
+                item_ids = payload.get("itemIds") or []
+                if not isinstance(item_ids, list) or not item_ids:
+                    return self._send_json(400, {"error": "No cleanup items selected"})
+                clean_ids = [str(x) for x in item_ids]
+                self._audit("disk_cleanup_start", ",".join(clean_ids))
+                steps = ["Prepare cleanup", "Prune selected items", "Vacuum logs/backups", "Refresh disk metrics"]
+                job_id = _create_job("cleanup", "Disk Cleanup", steps)
+
+                def _run_cleanup():
+                    try:
+                        summaries = _execute_disk_cleanup_job(
+                            clean_ids,
+                            progress_cb=lambda st, det: _update_job(job_id, step=st, detail=det),
+                        )
+                        summary_msg = "\n".join(summaries) if summaries else "Cleanup complete"
+                        _update_job(job_id, step=3, status="done", detail=summary_msg, message=summary_msg)
+                    except Exception as ex:
+                        _update_job(job_id, status="failed", detail=str(ex), error=str(ex))
+
+                threading.Thread(target=_run_cleanup, daemon=True).start()
+                return self._send_json(202, {"jobId": job_id})
+            except Exception as e:
+                logger.exception("Disk cleanup start failed")
                 return self._send_json(500, {"error": str(e)})
 
         if path == "/api/disk-cleanup/execute":

@@ -1,0 +1,4 @@
+- Animated Disk Cleanup progress card with clean freed-space summary instead of raw SHA-256 logs.
+- Auto-scroll to OperationProgressCard on update/deploy/remove/cleanup start and direct deep-link to Host SMART & Units.
+- Root-owned stack data cleanup fallback, broader backup mount detection (nginx /DATA), and install.sh custom env preservation.
+- Silent LAN/Tailscale SSE reconnect switching without masking HTTP errors.

@@ -2,6 +2,16 @@
 
 All notable changes to **Server Monitor** are documented here.
 
+## [3.0.1] - 2026-12-09
+### Fixed & Improved
+- **Animated Disk Cleanup Progress & Summary**: Streams cleanup progress into `OperationProgressCard` showing what was cleaned and space freed (no raw `sha256` hash dump).
+- **Direct Deep-Link to Host `SMART & Units`**: Tapping **Details →** on Overview's S.M.A.R.T. card opens the `SMART & Units` sub-tab directly.
+- **Auto-Scroll to Operation Progress**: Starting an Update, Deploy, Remove, or Cleanup job automatically switches to the tab and scrolls smoothly to `OperationProgressCard`.
+- **Root-Owned Stack Data Cleanup**: Removing a service with `Also delete app data` falls back to scoped Docker cleanup if root-owned files cause `PermissionError`.
+- **Broader Backup Mount Detection**: Detects `/DATA/` (CasaOS), `:ro` config/HTML mounts, and stack directories so services like `nginx` offer `/config` backup before updating.
+- **`install.sh` Custom Env Preservation**: Keeps `ALLOW_STACK_DEPLOY`, `ALLOW_EXEC`, `STACKS_DIR`, and custom env vars intact when updating the agent.
+- **Silent Fallback & HTTP Error Clarity**: `HttpServerRepository` no longer masks `4xx`/`5xx` server responses or transient SSE reconnects with fallback IP timeout toasts.
+
 ## [3.0.0] - 2026-12-09
 ### Added & Redesigned
 - **Unified Frosted Top Bar & Floating Pill Design**: Top App Bar redesigned as a matching frosted header with live server health dot, route selector, and circular Settings/Refresh buttons.

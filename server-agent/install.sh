@@ -14,7 +14,9 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
 fi
 
 # Preserve existing env settings when updating an existing installation
+EXTRA_ENV_LINES=""
 if $SUDO test -f "$ENV_FILE" 2>/dev/null; then
+  EXTRA_ENV_LINES="$($SUDO grep -Ev '^(HOST|PORT|API_TOKEN|READ_ONLY|DISABLE_EXEC|TLS_CERT|TLS_KEY)=|^$' "$ENV_FILE" 2>/dev/null || true)"
   if [ -z "${HOST:-}" ]; then
     HOST="$($SUDO grep -E '^HOST=' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
   fi
@@ -101,6 +103,9 @@ DISABLE_EXEC=$DISABLE_EXEC
 TLS_CERT=$TLS_CERT
 TLS_KEY=$TLS_KEY
 EOF
+    if [ -n "$EXTRA_ENV_LINES" ]; then
+      printf '%s\n' "$EXTRA_ENV_LINES" | $SUDO tee -a "$ENV_FILE" >/dev/null
+    fi
     $SUDO chmod 600 "$ENV_FILE"
 
     RUN_USER="$(id -un)"

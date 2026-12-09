@@ -93,9 +93,13 @@ fun HostToolsContent(
     readOnly: Boolean = false,
     onControlSystemd: (String, String) -> Unit = { _, _ -> },
     onViewSystemdLogs: (String) -> Unit = {},
-    onRunQuickCommand: (String) -> Unit = {}
+    onRunQuickCommand: (String) -> Unit = {},
+    selectedTabOverride: Int? = null,
+    onSelectTabOverride: ((Int) -> Unit)? = null
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var localSelectedTab by remember { mutableIntStateOf(0) }
+    val selectedTab = selectedTabOverride ?: localSelectedTab
+    val setSelectedTab: (Int) -> Unit = onSelectTabOverride ?: { localSelectedTab = it }
     var customCmd by remember { mutableStateOf("") }
 
     Column(
@@ -125,22 +129,22 @@ fun HostToolsContent(
             ) {
                 FilterChip(
                     selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
+                    onClick = { setSelectedTab(0) },
                     label = { Text("Processes") }
                 )
                 FilterChip(
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
+                    onClick = { setSelectedTab(1) },
                     label = { Text("System") }
                 )
                 FilterChip(
                     selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
+                    onClick = { setSelectedTab(2) },
                     label = { Text("SMART & Units") }
                 )
                 FilterChip(
                     selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
+                    onClick = { setSelectedTab(3) },
                     label = { Text("Actions") }
                 )
             }
