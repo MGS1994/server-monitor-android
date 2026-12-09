@@ -40,4 +40,29 @@ class DeployStackYamlTest {
         assertEquals("qBittorrent", formatServiceDisplayName("qbittorrent"))
         assertEquals("My Custom App", formatServiceDisplayName("my-custom-app"))
     }
+
+    @Test
+    fun isPresetInstalled_matchesRunningServiceByNameOrImage() {
+        val services = listOf(
+            com.example.servermonitor.data.model.ServiceInfo(
+                id = "jellyfin",
+                name = "jellyfin",
+                description = "",
+                image = "lscr.io/linuxserver/jellyfin:latest",
+                portsSummary = "",
+                status = com.example.servermonitor.data.model.ServiceStatus.RUNNING,
+                currentVersion = "latest",
+                availableUpdateVersion = null,
+                port = 8096,
+                pid = 1,
+                cpuPercent = 0f,
+                memoryMb = 0,
+                uptime = ""
+            )
+        )
+        val jellyfinPreset = StackPreset("jellyfin", "Jellyfin", "", "lscr.io/linuxserver/jellyfin:latest", "8096:8096", "./config:/config")
+        val nginxPreset = StackPreset("nginx", "Nginx", "", "nginx:alpine", "8088:80", "./html:/usr/share/nginx/html:ro")
+        assertTrue(isPresetInstalled(jellyfinPreset, services))
+        org.junit.Assert.assertFalse(isPresetInstalled(nginxPreset, services))
+    }
 }

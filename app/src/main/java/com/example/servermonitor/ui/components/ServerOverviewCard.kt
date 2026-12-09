@@ -71,8 +71,11 @@ fun ServerOverviewCard(
     topConsumerTitle: String? = null,
     topConsumerSubtitle: String? = null,
     connectionModeLabel: String = "",
+    smartDrives: List<com.example.servermonitor.data.model.SmartDriveInfo> = emptyList(),
     onOpenServicesTab: () -> Unit = {},
+    onOpenUpdatesFilter: () -> Unit = {},
     onOpenTopConsumer: () -> Unit = {},
+    onOpenSmartSection: () -> Unit = {},
     onPruneDockerImages: () -> Unit,
     onOpenHostTools: () -> Unit,
     onOpenDockerResources: () -> Unit = {},
@@ -329,10 +332,13 @@ fun ServerOverviewCard(
                     if (updatableCount > 0) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(50)
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable(onClick = onOpenUpdatesFilter)
                         ) {
                             Text(
-                                text = "$updatableCount updates",
+                                text = "$updatableCount updates →",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -369,7 +375,7 @@ fun ServerOverviewCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = topConsumerTitle ?: "—",
+                        text = topConsumerTitle?.let { formatServiceDisplayName(it) } ?: "—",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -464,6 +470,76 @@ fun ServerOverviewCard(
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                if (smartDrives.isNotEmpty()) {
+                    androidx.compose.material3.HorizontalDivider(
+                        color = StatusColors.frostedBorder.copy(alpha = 0.6f)
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenSmartSection),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "S.M.A.R.T. Drive Health",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Details →",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        smartDrives.forEach { drive ->
+                            val healthUpper = drive.health.uppercase(Locale.US)
+                            val badgeColor = when (healthUpper) {
+                                "PASSED", "OK", "HEALTHY" -> StatusColors.running
+                                "NO PERM", "UNKNOWN" -> StatusColors.paused
+                                else -> StatusColors.stopped
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val meta = listOfNotNull(
+                                    drive.device,
+                                    drive.size.takeIf { it.isNotBlank() },
+                                    drive.tempC?.let { "${it}°C" }
+                                ).joinToString(" • ")
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    color = badgeColor.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = healthUpper,
+                                        color = badgeColor,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 server.dockerDiskSummary?.let { dockerDisk ->

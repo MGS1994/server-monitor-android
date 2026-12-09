@@ -68,10 +68,10 @@ fun OperationProgressCard(
     }
     val animatedProgress by animateFloatAsState(targetValue = rawFraction, label = "opProgress")
 
-    val title = if (job.kind == "deploy") {
-        "Deploying ${job.target}"
-    } else {
-        "Updating ${formatServiceDisplayName(job.target)}"
+    val title = when (job.kind) {
+        "deploy" -> "Deploying ${job.target}"
+        "remove" -> "Removing ${formatServiceDisplayName(job.target)}"
+        else -> "Updating ${formatServiceDisplayName(job.target)}"
     }
 
     Surface(

@@ -146,13 +146,33 @@ fun ServiceCard(
                         if (service.hasUpdate) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = PillShape
+                                shape = PillShape,
+                                modifier = Modifier
+                                    .clip(PillShape)
+                                    .clickable(enabled = !readOnly && !isBusy, onClick = onUpdateClick)
                             ) {
                                 Text(
-                                    text = "↑ v${service.availableUpdateVersion}",
+                                    text = "↑ Update v${service.availableUpdateVersion}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (service.healthNote?.contains("restarting", ignoreCase = true) == true ||
+                            service.healthNote?.contains("unhealthy", ignoreCase = true) == true
+                        ) {
+                            Surface(
+                                color = StatusColors.stopped.copy(alpha = 0.16f),
+                                shape = PillShape
+                            ) {
+                                Text(
+                                    text = service.healthNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = StatusColors.stopped,
                                     maxLines = 1,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                 )

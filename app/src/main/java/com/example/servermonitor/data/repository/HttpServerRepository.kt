@@ -166,8 +166,9 @@ class HttpServerRepository(
     }
 
     override fun observeSnapshots(): Flow<Result<ServerSnapshot>> = callbackFlow {
+        val targetBase = activeBaseUrl.ifBlank { baseUrl }
         val reqBuilder = Request.Builder()
-            .url("$baseUrl/api/events")
+            .url("$targetBase/api/events")
             .header("Accept", "text/event-stream")
         if (authToken.isNotBlank()) {
             reqBuilder.header("Authorization", "Bearer $authToken")
@@ -195,6 +196,13 @@ class HttpServerRepository(
                 t: Throwable?,
                 response: Response?
             ) {
+                // If primary fails and a fallback URL exists, try switching silently before reporting failure
+                val alt = if (targetBase == baseUrl && fallbackBaseUrl.isNotBlank()) fallbackBaseUrl
+                else if (targetBase == fallbackBaseUrl && baseUrl.isNotBlank()) baseUrl
+                else ""
+                if (alt.isNotBlank()) {
+                    activeBaseUrl = alt
+                }
                 val err = t ?: IOException("SSE HTTP ${response?.code ?: "error"}")
                 trySend(Result.failure(err))
                 close()
@@ -581,6 +589,21 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun startRemoveServiceJob(
+        serviceId: String,
+        backupFirst: Boolean,
+        deleteData: Boolean
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("backupFirst", backupFirst)
+                put("deleteData", deleteData)
+            }
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/remove/start", readTimeoutSec = 20, jsonBody = body.toString())
+            json.getString("jobId")
+        }
+    }
+
     override fun streamJobProgress(jobId: String): Flow<com.example.servermonitor.data.model.AgentJobProgress> = callbackFlow {
         val targetBase = activeBaseUrl.ifBlank { baseUrl }
         val reqBuilder = Request.Builder()
@@ -930,6 +953,9 @@ class HttpServerRepository(
             agentVersion = agentVer,
             readOnly = srv.optBoolean("readOnly", false),
             execDisabled = srv.optBoolean("execDisabled", false),
+            execEnabled = srv.optBoolean("execEnabled", !srv.optBoolean("execDisabled", false)),
+            stackDeployEnabled = srv.optBoolean("stackDeployEnabled", false),
+            tlsEnabled = srv.optBoolean("tlsEnabled", activeBaseUrl.startsWith("https://", ignoreCase = true)),
             usedHostPorts = buildList {
                 val arr = srv.optJSONArray("usedHostPorts")
                 if (arr != null) {

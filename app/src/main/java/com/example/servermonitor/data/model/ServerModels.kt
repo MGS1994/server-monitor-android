@@ -53,6 +53,9 @@ data class ServerStatus(
     val agentVersion: String? = null,
     val readOnly: Boolean = false,
     val execDisabled: Boolean = false,
+    val execEnabled: Boolean = false,
+    val stackDeployEnabled: Boolean = false,
+    val tlsEnabled: Boolean = false,
     val usedHostPorts: List<Int> = emptyList(),
     val lastUpdatedEpochMs: Long
 ) {

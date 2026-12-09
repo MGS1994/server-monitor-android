@@ -343,6 +343,38 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertIn(3001, ports)
             self.assertIn(8085, ports)
 
+    def test_remove_service_with_cleanup_respects_stacks_dir(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmpdir:
+            stacks_dir = os.path.join(tmpdir, "stacks")
+            stack_sub = os.path.join(stacks_dir, "demo")
+            outside_dir = os.path.join(tmpdir, "outside")
+            os.makedirs(stack_sub, exist_ok=True)
+            os.makedirs(outside_dir, exist_ok=True)
+            with mock.patch.object(server_agent, "READ_ONLY", False), \
+                 mock.patch.object(server_agent, "STACKS_DIR", stacks_dir), \
+                 mock.patch.object(server_agent, "_find_config_mount", return_value=None), \
+                 mock.patch.object(server_agent, "refresh_snapshot_cache"), \
+                 mock.patch.object(server_agent, "run_cmd") as mock_cmd:
+                # 1. Inside STACKS_DIR -> deleted when delete_data=True
+                lbl_inside = json.dumps({"com.docker.compose.project": "demo", "com.docker.compose.project.working_dir": stack_sub})
+                mock_cmd.side_effect = [
+                    (0, lbl_inside, ""),  # inspect labels
+                    (0, "", ""),          # docker rm -f
+                    (0, "", ""),          # docker ps remaining
+                ]
+                server_agent._remove_service_with_cleanup("demo", backup_first=False, delete_data=True)
+                self.assertFalse(os.path.exists(stack_sub))
+
+                # 2. Outside STACKS_DIR -> never deleted even if delete_data=True
+                lbl_outside = json.dumps({"com.docker.compose.project": "ext", "com.docker.compose.project.working_dir": outside_dir})
+                mock_cmd.side_effect = [
+                    (0, lbl_outside, ""),
+                    (0, "", ""),
+                ]
+                server_agent._remove_service_with_cleanup("ext", backup_first=False, delete_data=True)
+                self.assertTrue(os.path.exists(outside_dir))
+
 
 if __name__ == "__main__":
     unittest.main()

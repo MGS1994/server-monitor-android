@@ -159,15 +159,32 @@ internal fun findNextFreePort(preferred: Int, usedPorts: Set<Int>): Int {
     return candidate
 }
 
+internal fun isPresetInstalled(
+    preset: StackPreset,
+    installedServices: List<com.example.servermonitor.data.model.ServiceInfo>
+): Boolean {
+    val presetImageRepo = preset.image.substringBefore(":").substringAfterLast("/").lowercase()
+    return installedServices.any { svc ->
+        val n = svc.name.lowercase()
+        val img = svc.image.lowercase()
+        preset.id in n || presetImageRepo in img
+    }
+}
+
 @Composable
 fun DeployStackDialog(
     isDeploying: Boolean,
     usedHostPorts: Set<Int> = emptySet(),
+    installedServices: List<com.example.servermonitor.data.model.ServiceInfo> = emptyList(),
+    stackDeployEnabled: Boolean = true,
     initialProject: String = "",
     initialYaml: String? = null,
     onDeploy: (project: String, content: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var copiedEnableCmd by remember { mutableStateOf(false) }
+    var hideInstalledPresets by remember { mutableStateOf(true) }
     var selectedTab by remember { mutableIntStateOf(if (initialYaml != null) 2 else 0) } // 0 = Quick Form, 1 = Presets, 2 = YAML
     var stackName by remember { mutableStateOf(initialProject) }
     var imageName by remember { mutableStateOf("") }
@@ -235,6 +252,44 @@ fun DeployStackDialog(
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
+
+                if (!stackDeployEnabled) {
+                    Surface(
+                        color = com.example.servermonitor.ui.theme.StatusColors.paused.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "⚠ Stack deployment is disabled on this agent",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = com.example.servermonitor.ui.theme.StatusColors.paused
+                            )
+                            Text(
+                                text = "Add ALLOW_STACK_DEPLOY=true to /etc/server-monitor/agent.env and restart server-monitor-agent.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = {
+                                    clipboard.setText(
+                                        androidx.compose.ui.text.AnnotatedString(
+                                            "printf '\\nALLOW_STACK_DEPLOY=true\\n' | sudo tee -a /etc/server-monitor/agent.env && sudo systemctl restart server-monitor-agent"
+                                        )
+                                    )
+                                    copiedEnableCmd = true
+                                }
+                            ) {
+                                Text(if (copiedEnableCmd) "✓ Copied Enable Command" else "Copy Enable Command")
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
 
                 Row(
                     modifier = Modifier
@@ -384,7 +439,39 @@ fun DeployStackDialog(
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            HOMELAB_PRESETS.forEach { preset ->
+                            val installedCount = remember(installedServices) {
+                                HOMELAB_PRESETS.count { isPresetInstalled(it, installedServices) }
+                            }
+                            if (installedCount > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "$installedCount preset(s) already running",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FilterChip(
+                                        selected = hideInstalledPresets,
+                                        onClick = { hideInstalledPresets = !hideInstalledPresets },
+                                        label = { Text(if (hideInstalledPresets) "Show installed" else "Hide installed") }
+                                    )
+                                }
+                            }
+                            val visiblePresets = HOMELAB_PRESETS.filter {
+                                !hideInstalledPresets || !isPresetInstalled(it, installedServices)
+                            }
+                            if (visiblePresets.isEmpty()) {
+                                Text(
+                                    text = "All built-in presets are already installed! Tap \"Show installed\" or use Quick Form / YAML.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            visiblePresets.forEach { preset ->
+                                val alreadyInstalled = isPresetInstalled(preset, installedServices)
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     tonalElevation = 2.dp,
@@ -398,7 +485,19 @@ fun DeployStackDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(preset.title, fontWeight = FontWeight.SemiBold)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(preset.title, fontWeight = FontWeight.SemiBold)
+                                                if (alreadyInstalled) {
+                                                    Text(
+                                                        text = "✓ Installed",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = com.example.servermonitor.ui.theme.StatusColors.running
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 preset.subtitle,
                                                 style = MaterialTheme.typography.labelSmall,

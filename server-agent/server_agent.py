@@ -34,7 +34,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.13.0"
+AGENT_VERSION = "3.0.0"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -345,6 +345,9 @@ def get_host_metrics():
         "agentVersion": AGENT_VERSION,
         "readOnly": READ_ONLY,
         "execDisabled": not EXEC_ENABLED,
+        "execEnabled": EXEC_ENABLED,
+        "stackDeployEnabled": STACK_DEPLOY_ENABLED,
+        "tlsEnabled": bool(TLS_CERT and TLS_KEY),
         "name": socket.gethostname(),
         "host": socket.gethostname(),
         "osInfo": f"{platform.system()} {platform.release()}",
@@ -1993,6 +1996,59 @@ def _execute_service_update(service_id, create_backup=False, progress_cb=None):
             _update_cache[cur_img] = (time.time(), None)
 
 
+def _remove_service_with_cleanup(service_id, backup_first=False, delete_data=False, progress_cb=None):
+    if READ_ONLY:
+        raise PermissionError("Agent is in read-only mode")
+
+    if backup_first:
+        if progress_cb:
+            progress_cb(0, f"Backing up /config for {service_id}...")
+        if _find_config_mount(service_id):
+            _create_service_backup(service_id)
+    elif progress_cb:
+        progress_cb(0, f"Preparing to remove {service_id}...")
+
+    rc_lbl, lbl_out, _ = run_cmd(["docker", "inspect", "-f", "{{json .Config.Labels}}", service_id], timeout=5)
+    labels = json.loads(lbl_out) if rc_lbl == 0 and lbl_out.strip().startswith("{") else {}
+    compose_project = (labels.get("com.docker.compose.project") or "").strip()
+    compose_dir = (labels.get("com.docker.compose.project.working_dir") or "").strip()
+    config_mount = _find_config_mount(service_id) if delete_data else None
+
+    if progress_cb:
+        progress_cb(1, f"Stopping & removing {service_id}...")
+    rc, _, err = run_cmd(["docker", "rm", "-f", service_id], timeout=30)
+    if rc != 0:
+        raise RuntimeError(err or "Remove failed")
+
+    deleted_paths = []
+    if delete_data:
+        if progress_cb:
+            progress_cb(2, "Cleaning up app data...")
+        base_dir = _resolve_stacks_dir()
+        if compose_dir and os.path.isdir(compose_dir):
+            real_compose = os.path.realpath(compose_dir)
+            if os.path.commonpath([base_dir, real_compose]) == base_dir and real_compose != base_dir:
+                rc_left, out_left, _ = run_cmd(
+                    ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={compose_project}", "--format", "{{.Names}}"],
+                    timeout=6,
+                )
+                if rc_left == 0 and not any(x.strip() for x in out_left.splitlines()):
+                    shutil.rmtree(real_compose, ignore_errors=True)
+                    deleted_paths.append(real_compose)
+        if config_mount and os.path.isdir(config_mount):
+            real_cfg = os.path.realpath(config_mount)
+            if os.path.commonpath([base_dir, real_cfg]) == base_dir and real_cfg != base_dir:
+                shutil.rmtree(real_cfg, ignore_errors=True)
+                deleted_paths.append(real_cfg)
+
+    if progress_cb:
+        progress_cb(3, "Refreshing server state...")
+    refresh_snapshot_cache()
+    if deleted_paths:
+        return f"Removed {service_id} and cleaned up data"
+    return f"Removed {service_id}"
+
+
 def control_compose_stack(project, action):
     if not re.match(r"^[a-zA-Z0-9._-]+$", project):
         raise ValueError("Invalid compose project name")
@@ -2954,6 +3010,50 @@ class AgentHandler(BaseHTTPRequestHandler):
                         _update_job(job_id, status="failed", detail=str(ex), error=str(ex))
 
                 threading.Thread(target=_run_upd, daemon=True).start()
+                return self._send_json(202, {"jobId": job_id})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m_rem_start = re.match(r"^/api/services/([^/]+)/remove/start$", path)
+        if m_rem_start:
+            service_id = m_rem_start.group(1)
+            try:
+                validate_service_id(service_id)
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                payload = {}
+                if length > 0:
+                    raw_body = self.rfile.read(min(length, 16384)).decode("utf-8", errors="replace")
+                    parsed = json.loads(raw_body or "{}")
+                    if isinstance(parsed, dict):
+                        payload = parsed
+                backup_first = bool(payload.get("backupFirst", False))
+                delete_data = bool(payload.get("deleteData", False))
+                self._audit("service_remove_start", f"{service_id} backup={backup_first} deleteData={delete_data}")
+                steps = [
+                    "Backup /config" if backup_first else "Prepare removal",
+                    "Stop & remove container",
+                    "Delete app data" if delete_data else "Preserve app data",
+                    "Refresh server state",
+                ]
+                job_id = _create_job("remove", service_id, steps)
+
+                def _run_rem():
+                    try:
+                        msg = _remove_service_with_cleanup(
+                            service_id,
+                            backup_first=backup_first,
+                            delete_data=delete_data,
+                            progress_cb=lambda st, det: _update_job(job_id, step=st, detail=det),
+                        )
+                        _update_job(job_id, step=3, status="done", detail=msg, message=msg)
+                    except Exception as ex:
+                        _update_job(job_id, status="failed", detail=str(ex), error=str(ex))
+
+                threading.Thread(target=_run_rem, daemon=True).start()
                 return self._send_json(202, {"jobId": job_id})
             except ValueError as e:
                 return self._send_json(400, {"error": str(e)})

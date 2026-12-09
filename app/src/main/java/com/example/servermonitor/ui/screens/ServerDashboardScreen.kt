@@ -154,11 +154,11 @@ fun ServerDashboardScreen(
 
     LaunchedEffect(selectedNavTab) {
         when (selectedNavTab) {
+            0, 3 -> if (uiState.hostToolsInfo == null && !uiState.isLoadingHostTools) {
+                viewModel.refreshHostTools()
+            }
             2 -> if (uiState.dockerResources == null && !uiState.isLoadingDockerResources) {
                 viewModel.refreshDockerResources()
-            }
-            3 -> if (uiState.hostToolsInfo == null && !uiState.isLoadingHostTools) {
-                viewModel.refreshHostTools()
             }
         }
     }
@@ -179,100 +179,154 @@ fun ServerDashboardScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Server Monitor",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Box {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable { showServerMenu = true }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = connectionLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowDropDown,
-                                        contentDescription = "Switch server",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .androidx.compose.foundation.layout.statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Surface(
+                    color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                    shape = RoundedCornerShape(24.dp),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Server Monitor",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Box {
+                                val dotColor = when (uiState.server?.health) {
+                                    ServerHealth.ONLINE -> com.example.servermonitor.ui.theme.StatusColors.running
+                                    ServerHealth.DEGRADED -> com.example.servermonitor.ui.theme.StatusColors.paused
+                                    ServerHealth.OFFLINE -> com.example.servermonitor.ui.theme.StatusColors.stopped
+                                    null -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
-                            }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { showServerMenu = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor)
+                                        )
+                                        Text(
+                                            text = connectionLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = "Switch server",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
 
-                            DropdownMenu(
-                                expanded = showServerMenu,
-                                onDismissRequest = { showServerMenu = false }
-                            ) {
-                                uiState.serverConfig.profiles.forEach { profile ->
+                                DropdownMenu(
+                                    expanded = showServerMenu,
+                                    onDismissRequest = { showServerMenu = false }
+                                ) {
+                                    uiState.serverConfig.profiles.forEach { profile ->
+                                        DropdownMenuItem(
+                                            text = { Text(profile.name) },
+                                            onClick = {
+                                                showServerMenu = false
+                                                viewModel.saveServerConfig(
+                                                    uiState.serverConfig.copy(
+                                                        useDemoMode = false,
+                                                        connectionMode = ConnectionMode.AGENT,
+                                                        activeProfileId = profile.id,
+                                                        baseUrl = profile.baseUrl,
+                                                        fallbackUrl = profile.fallbackUrl,
+                                                        authToken = profile.authToken
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
-                                        text = { Text(profile.name) },
+                                        text = { Text("Demo Mode") },
                                         onClick = {
                                             showServerMenu = false
-                                            viewModel.saveServerConfig(
-                                                uiState.serverConfig.copy(
-                                                    useDemoMode = false,
-                                                    connectionMode = ConnectionMode.AGENT,
-                                                    activeProfileId = profile.id,
-                                                    baseUrl = profile.baseUrl,
-                                                    fallbackUrl = profile.fallbackUrl,
-                                                    authToken = profile.authToken
-                                                )
-                                            )
+                                            viewModel.saveServerConfig(uiState.serverConfig.copy(useDemoMode = true))
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Connection Settings...") },
+                                        onClick = {
+                                            showServerMenu = false
+                                            viewModel.openConfigSheet()
                                         }
                                     )
                                 }
-                                DropdownMenuItem(
-                                    text = { Text("Demo Mode") },
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = CircleShape
+                            ) {
+                                IconButton(
+                                    onClick = { viewModel.openConfigSheet() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.Default.Settings, contentDescription = "Server settings", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = CircleShape
+                            ) {
+                                IconButton(
                                     onClick = {
-                                        showServerMenu = false
-                                        viewModel.saveServerConfig(uiState.serverConfig.copy(useDemoMode = true))
-                                    }
-                                )
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text("Connection Settings...") },
-                                    onClick = {
-                                        showServerMenu = false
-                                        viewModel.openConfigSheet()
-                                    }
-                                )
+                                        when (selectedNavTab) {
+                                            2 -> viewModel.refreshDockerResources()
+                                            3 -> viewModel.refreshHostTools()
+                                            else -> viewModel.refresh()
+                                        }
+                                    },
+                                    enabled = !uiState.isRefreshing,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.openConfigSheet() }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Server settings")
-                    }
-                    IconButton(
-                        onClick = {
-                            when (selectedNavTab) {
-                                2 -> viewModel.refreshDockerResources()
-                                3 -> viewModel.refreshHostTools()
-                                else -> viewModel.refresh()
-                            }
-                        },
-                        enabled = !uiState.isRefreshing
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                    }
                 }
-            )
+            }
         },
         bottomBar = {
             Box(
@@ -655,8 +709,14 @@ fun ServerDashboardScreen(
                                         String.format(Locale.US, "CPU %.1f%% • %d MB", it.cpuPercent, it.memoryMb)
                                     },
                                     connectionModeLabel = modeTag,
+                                    smartDrives = uiState.smartDrives,
                                     onOpenServicesTab = { selectedNavTab = 1 },
+                                    onOpenUpdatesFilter = {
+                                        viewModel.setFilter(ServiceFilter.UPDATES)
+                                        selectedNavTab = 1
+                                    },
                                     onOpenTopConsumer = { topService?.let { viewModel.selectService(it.id) } },
+                                    onOpenSmartSection = { selectedNavTab = 3 },
                                     onPruneDockerImages = viewModel::openDiskCleanupPreview,
                                     onOpenHostTools = { selectedNavTab = 3 },
                                     onOpenDockerResources = { selectedNavTab = 2 }
@@ -798,11 +858,40 @@ fun ServerDashboardScreen(
                                                             strokeWidth = 2.dp
                                                         )
                                                     } else {
-                                                        Icon(
-                                                            Icons.Default.Refresh,
-                                                            contentDescription = "Check Updates",
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
+                                                        val tintColor = MaterialTheme.colorScheme.onSurface
+                                                        androidx.compose.foundation.Canvas(modifier = Modifier.size(18.dp)) {
+                                                            val w = size.width
+                                                            val h = size.height
+                                                            val sw = w * 0.13f
+                                                            drawLine(
+                                                                color = tintColor,
+                                                                start = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.15f),
+                                                                end = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.68f),
+                                                                strokeWidth = sw,
+                                                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                                            )
+                                                            drawLine(
+                                                                color = tintColor,
+                                                                start = androidx.compose.ui.geometry.Offset(w * 0.28f, h * 0.48f),
+                                                                end = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.70f),
+                                                                strokeWidth = sw,
+                                                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                                            )
+                                                            drawLine(
+                                                                color = tintColor,
+                                                                start = androidx.compose.ui.geometry.Offset(w * 0.72f, h * 0.48f),
+                                                                end = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.70f),
+                                                                strokeWidth = sw,
+                                                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                                            )
+                                                            drawLine(
+                                                                color = tintColor,
+                                                                start = androidx.compose.ui.geometry.Offset(w * 0.20f, h * 0.85f),
+                                                                end = androidx.compose.ui.geometry.Offset(w * 0.80f, h * 0.85f),
+                                                                strokeWidth = sw,
+                                                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1122,22 +1211,13 @@ fun ServerDashboardScreen(
                     }
 
                     if (selectedNavTab == 2) {
-                        if (!readOnly) {
-                            item(key = "docker_cleanup_cta") {
-                                FilledTonalButton(
-                                    onClick = viewModel::openDiskCleanupPreview,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("One-Tap Disk Cleanup (Preview & Backups)")
-                                }
-                            }
-                        }
                         item(key = "docker_tab") {
                             DockerResourcesContent(
                                 resources = uiState.dockerResources,
                                 isLoading = uiState.isLoadingDockerResources,
                                 readOnly = readOnly,
                                 onRefresh = viewModel::refreshDockerResources,
+                                onOpenCleanup = viewModel::openDiskCleanupPreview,
                                 onDeleteImage = { imgId ->
                                     val img = uiState.dockerResources?.images?.find { it.id == imgId }
                                     viewModel.requestDeleteImage(imgId, img?.repoTag ?: imgId)
@@ -1200,7 +1280,7 @@ fun ServerDashboardScreen(
             onUpdate = { viewModel.requestUpdateService(selected.id) },
             onMajorUpgrade = { tag -> viewModel.majorUpgradeService(selected.id, tag) },
             onRestoreBackup = { fname -> viewModel.requestRestoreBackup(selected.id, fname) },
-            onRemove = { viewModel.requestRemoveService(selected.id) },
+            onRemove = { backupFirst, deleteData -> viewModel.removeService(selected.id, backupFirst, deleteData) },
             execOutput = uiState.execOutput,
             isExecutingCommand = uiState.isExecutingCommand,
             onExecCommand = { cmd -> viewModel.execInService(selected.id, cmd) },
@@ -1474,6 +1554,8 @@ fun ServerDashboardScreen(
         com.example.servermonitor.ui.components.DeployStackDialog(
             isDeploying = uiState.isDeployingStack,
             usedHostPorts = uiState.usedHostPorts,
+            installedServices = uiState.services,
+            stackDeployEnabled = uiState.server?.stackDeployEnabled ?: true,
             initialProject = uiState.deployInitialProject,
             initialYaml = uiState.deployInitialYaml,
             onDeploy = viewModel::deployNewStack,
@@ -1484,6 +1566,7 @@ fun ServerDashboardScreen(
     if (uiState.showConfigSheet) {
         ServerConfigSheet(
             currentConfig = uiState.serverConfig,
+            serverStatus = uiState.server,
             onDismiss = viewModel::dismissConfigSheet,
             onSave = viewModel::saveServerConfig,
             onRotateToken = viewModel::rotateAgentToken,

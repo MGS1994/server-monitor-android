@@ -53,6 +53,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ServerConfigSheet(
     currentConfig: ServerConfig,
+    serverStatus: com.example.servermonitor.data.model.ServerStatus? = null,
     onDismiss: () -> Unit,
     onSave: (ServerConfig) -> Unit,
     onRotateToken: (() -> Unit)? = null,
@@ -131,6 +132,34 @@ fun ServerConfigSheet(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold
             )
+
+            if (serverStatus != null && !currentConfig.useDemoMode && connectionMode == com.example.servermonitor.data.repository.ConnectionMode.AGENT) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Agent Capabilities (v${serverStatus.agentVersion ?: "?"})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val stackLabel = if (serverStatus.stackDeployEnabled) "Enabled" else "Disabled"
+                        val execLabel = if (serverStatus.execEnabled) "Enabled" else "Disabled"
+                        val roLabel = if (serverStatus.readOnly) "On" else "Off"
+                        val tlsLabel = if (serverStatus.tlsEnabled) "HTTPS" else "HTTP"
+                        Text(
+                            text = "Stack Deploy: $stackLabel • Shell Exec: $execLabel\nRead-Only: $roLabel • Transport: $tlsLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 com.example.servermonitor.data.repository.ConnectionMode.entries.forEach { mode ->

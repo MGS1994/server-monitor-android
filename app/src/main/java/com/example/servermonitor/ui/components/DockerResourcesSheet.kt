@@ -1,8 +1,11 @@
 package com.example.servermonitor.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,15 +14,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,9 +53,11 @@ fun DockerResourcesContent(
     onDeleteImage: (String) -> Unit,
     onDeleteVolume: (String) -> Unit,
     onDeleteNetwork: (String) -> Unit,
+    onOpenCleanup: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    var unusedOnly by remember { mutableStateOf(false) }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -60,17 +67,58 @@ fun DockerResourcesContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Docker Resources",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            IconButton(onClick = onRefresh, enabled = !isLoading) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh resources")
+            Column {
+                Text(
+                    text = "Docker",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "${resources?.images?.size ?: 0} images • ${resources?.volumes?.size ?: 0} volumes • ${resources?.networks?.size ?: 0} networks",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onOpenCleanup != null && !readOnly) {
+                    FilledTonalButton(
+                        onClick = onOpenCleanup,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Text("Cleanup", maxLines = 1, softWrap = false)
+                    }
+                }
+                Surface(
+                    color = StatusColors.frostedCardBg,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, StatusColors.frostedBorder)
+                ) {
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isLoading,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh resources", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             FilterChip(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
@@ -86,6 +134,11 @@ fun DockerResourcesContent(
                 onClick = { selectedTab = 2 },
                 label = { Text("Networks (${resources?.networks?.size ?: 0})") }
             )
+            FilterChip(
+                selected = unusedOnly,
+                onClick = { unusedOnly = !unusedOnly },
+                label = { Text("Unused only") }
+            )
         }
 
         if (isLoading && resources == null) {
@@ -100,10 +153,15 @@ fun DockerResourcesContent(
         } else if (resources != null) {
             when (selectedTab) {
                 0 -> {
-                    if (resources.images.isEmpty()) {
-                        Text("No images found.", style = MaterialTheme.typography.bodySmall)
+                    val items = if (unusedOnly) resources.images.filter { !it.inUse } else resources.images
+                    if (items.isEmpty()) {
+                        Text(
+                            if (unusedOnly) "No unused images." else "No images found.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
-                        resources.images.forEach { img ->
+                        items.forEach { img ->
                             ResourceRowCard(
                                 title = img.repoTag,
                                 subtitle = "${img.size} • ${img.id.take(12)}",
@@ -115,10 +173,15 @@ fun DockerResourcesContent(
                     }
                 }
                 1 -> {
-                    if (resources.volumes.isEmpty()) {
-                        Text("No volumes found.", style = MaterialTheme.typography.bodySmall)
+                    val items = if (unusedOnly) resources.volumes.filter { !it.inUse } else resources.volumes
+                    if (items.isEmpty()) {
+                        Text(
+                            if (unusedOnly) "No unused volumes." else "No volumes found.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
-                        resources.volumes.forEach { vol ->
+                        items.forEach { vol ->
                             ResourceRowCard(
                                 title = vol.name,
                                 subtitle = "Driver: ${vol.driver}",
@@ -130,10 +193,15 @@ fun DockerResourcesContent(
                     }
                 }
                 else -> {
-                    if (resources.networks.isEmpty()) {
-                        Text("No networks found.", style = MaterialTheme.typography.bodySmall)
+                    val items = if (unusedOnly) resources.networks.filter { !it.inUse } else resources.networks
+                    if (items.isEmpty()) {
+                        Text(
+                            if (unusedOnly) "No unused networks." else "No networks found.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
-                        resources.networks.forEach { net ->
+                        items.forEach { net ->
                             ResourceRowCard(
                                 title = net.name,
                                 subtitle = "${net.driver} (${net.scope})",
@@ -273,9 +341,11 @@ private fun ResourceRowCard(
     inUseLabel: String = "In Use",
     onDelete: () -> Unit
 ) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp)
+    Surface(
+        color = StatusColors.frostedCardBg,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, StatusColors.frostedBorder),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier

@@ -74,7 +74,7 @@ fun ServiceDetailSheet(
     onUpdate: () -> Unit,
     onMajorUpgrade: (String) -> Unit = {},
     onRestoreBackup: (String?) -> Unit = {},
-    onRemove: () -> Unit = {},
+    onRemove: (backupFirst: Boolean, deleteData: Boolean) -> Unit = { _, _ -> },
     execOutput: String? = null,
     isExecutingCommand: Boolean = false,
     onExecCommand: (String) -> Unit = {},
@@ -584,19 +584,63 @@ fun ServiceDetailSheet(
     }
 
     if (showRemoveConfirm) {
+        var backupFirst by remember(service.id, backupInfo?.hasConfig) {
+            mutableStateOf(backupInfo?.hasConfig == true)
+        }
+        var deleteData by remember(service.id) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showRemoveConfirm = false },
-            title = { Text("Remove ${service.name}?") },
-            text = { Text("This runs `docker rm -f ${service.name}`. Bound /config volumes on disk are preserved, but the container itself will be removed.") },
+            title = { Text("Remove ${formatServiceDisplayName(service.name)}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This stops and removes container `${service.name}` (`docker rm -f`).")
+                    if (backupInfo?.hasConfig == true) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            androidx.compose.material3.Checkbox(
+                                checked = backupFirst,
+                                onCheckedChange = { backupFirst = it }
+                            )
+                            Text(
+                                text = "Backup /config before deleting",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        androidx.compose.material3.Checkbox(
+                            checked = deleteData,
+                            onCheckedChange = { deleteData = it }
+                        )
+                        Column {
+                            Text(
+                                text = "Also delete app data & Compose stack",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (deleteData) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Only removes stack/config inside agent STACKS_DIR; shared media folders are untouched.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = {
                         showRemoveConfirm = false
-                        onRemove()
+                        onRemove(backupFirst, deleteData)
                     }
                 ) {
-                    Text("Remove")
+                    Text(if (deleteData) "Remove & Delete Data" else "Remove")
                 }
             },
             dismissButton = {

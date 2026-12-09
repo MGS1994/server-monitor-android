@@ -2,6 +2,16 @@
 
 All notable changes to **Server Monitor** are documented here.
 
+## [3.0.0] - 2026-12-09
+### Added & Redesigned
+- **Unified Frosted Top Bar & Floating Pill Design**: Top App Bar redesigned as a matching frosted header with live server health dot, route selector, and circular Settings/Refresh buttons.
+- **Silent LAN / Tailscale Switching**: `observeSnapshots()` now follows `activeBaseUrl` and switches silently across fallback URLs without flashing stale timeout toasts.
+- **Overview + Storage & S.M.A.R.T.**: Storage & S.M.A.R.T. Drive Health moved directly onto Overview; Overview tiles (`Updates`, `Containers`, `Top Consumer`, `Storage`) are now tappable drill-downs.
+- **Docker Tab Overhaul**: Matches the frosted 2-row header and `20dp` card style of Services, with an **`Unused only`** filter chip and compact **`Cleanup`** action.
+- **Services Polish**: Distinct **Check Updates** icon (replacing duplicate `↻`) and clickable on-card **`↑ Update`** / **`Restarting`** pills.
+- **Remove Service + Backup & Data Cleanup**: Remove dialog adds `Backup /config before deleting` and `Also delete app data & Compose stack` (safely scoped to `STACKS_DIR`), streamed via `OperationProgressCard`.
+- **Smart Presets & Agent Capabilities**: `+ Stack` Presets hide/badge already-running apps (`✓ Installed`), warn with a copyable command if `ALLOW_STACK_DEPLOY` is off, and Settings displays live **Agent Capabilities**.
+
 ## [2.13.0] - 2026-12-09
 ### Added & Improved
 - **Live Step-by-Step Progress (Updates & New Stacks)**: Real-time SSE job progress card (`Backup /config` → `Pull image` → `Recreate/Start` → `Verify health`) with animated progress bar and error recovery (`Edit & Retry` / `Retry` / `View Logs`).

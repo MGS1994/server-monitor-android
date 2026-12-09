@@ -894,24 +894,57 @@ class ServerMonitorViewModel(
         }
     }
 
-    fun removeService(serviceId: String) {
+    fun removeService(serviceId: String, backupFirst: Boolean = false, deleteData: Boolean = false) {
         viewModelScope.launch {
-            repository.removeService(serviceId)
-                .onSuccess { msg ->
-                    _uiState.update {
-                        it.copy(
-                            selectedServiceId = null,
-                            inspectInfo = null,
-                            detailBackupInfo = null,
-                            execOutput = null,
-                            snackbarMessage = msg
+            val startRes = repository.startRemoveServiceJob(serviceId, backupFirst, deleteData)
+            if (startRes.isSuccess) {
+                val jobId = startRes.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        selectedServiceId = null,
+                        inspectInfo = null,
+                        detailBackupInfo = null,
+                        execOutput = null,
+                        activeOperationJob = com.example.servermonitor.data.model.AgentJobProgress(
+                            id = jobId,
+                            kind = "remove",
+                            target = serviceId,
+                            status = "running",
+                            step = 0,
+                            steps = listOf(
+                                if (backupFirst) "Backup /config" else "Prepare removal",
+                                "Stop & remove container",
+                                if (deleteData) "Delete app data" else "Preserve app data",
+                                "Refresh server state"
+                            ),
+                            detail = "Starting removal..."
                         )
+                    )
+                }
+                repository.streamJobProgress(jobId).collect { progress ->
+                    _uiState.update { it.copy(activeOperationJob = progress) }
+                    if (progress.status == "done") {
+                        refresh()
                     }
-                    refresh()
                 }
-                .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Failed to remove container") }
-                }
+            } else {
+                repository.removeService(serviceId)
+                    .onSuccess { msg ->
+                        _uiState.update {
+                            it.copy(
+                                selectedServiceId = null,
+                                inspectInfo = null,
+                                detailBackupInfo = null,
+                                execOutput = null,
+                                snackbarMessage = msg
+                            )
+                        }
+                        refresh()
+                    }
+                    .onFailure { err ->
+                        _uiState.update { it.copy(snackbarMessage = err.message ?: "Failed to remove container") }
+                    }
+            }
         }
     }
 

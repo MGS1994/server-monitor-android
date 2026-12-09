@@ -1,0 +1,4 @@
+- Unified frosted Top Bar matching the floating bottom bar, plus silent LAN/Tailscale fallback switching.
+- Storage & S.M.A.R.T. Drive Health on Overview with tappable drill-down tiles.
+- Docker tab overhaul with Unused Only filter, Services distinct Check Updates icon, and on-card Update / Restarting pills.
+- Remove Service with optional Backup /config and safe app data cleanup, Smart Presets, and Agent Capabilities in Settings.
