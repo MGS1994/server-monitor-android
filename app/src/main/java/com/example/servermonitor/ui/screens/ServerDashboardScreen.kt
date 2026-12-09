@@ -42,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -772,7 +773,7 @@ fun ServerDashboardScreen(
                                                     modifier = Modifier.size(38.dp)
                                                 ) {
                                                     Icon(
-                                                        androidx.compose.material.icons.Icons.Default.Add,
+                                                        Icons.Default.Add,
                                                         contentDescription = "Deploy New Stack",
                                                         modifier = Modifier.size(18.dp)
                                                     )
