@@ -117,7 +117,13 @@ data class ServerMonitorUiState(
     val isLoadingCompose: Boolean = false,
     val isSavingCompose: Boolean = false,
     val showDeployStackDialog: Boolean = false,
-    val isDeployingStack: Boolean = false
+    val isDeployingStack: Boolean = false,
+    val deployInitialProject: String = "",
+    val deployInitialYaml: String? = null,
+    val usedHostPorts: Set<Int> = emptySet(),
+    val activeOperationJob: com.example.servermonitor.data.model.AgentJobProgress? = null,
+    val lastFailedOperationCreateBackup: Boolean = false,
+    val lastFailedDeployYaml: String? = null
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -393,6 +399,7 @@ class ServerMonitorViewModel(
             }
             state.copy(
                 server = snapshot.server,
+                usedHostPorts = if (snapshot.server.usedHostPorts.isNotEmpty()) snapshot.server.usedHostPorts.toSet() else state.usedHostPorts,
                 services = snapshot.services,
                 isLoading = false,
                 isRefreshing = false,
@@ -659,11 +666,48 @@ class ServerMonitorViewModel(
     }
 
     fun updateService(serviceId: String, createBackup: Boolean = false) {
-        performServiceAction(
-            serviceId = serviceId,
-            successVerb = if (createBackup) "Backed up & updated" else "Updated",
-            optimisticStatus = ServiceStatus.UPDATING
-        ) { repository.updateService(serviceId, createBackup) }
+        viewModelScope.launch {
+            val startRes = repository.startServiceUpdateJob(serviceId, createBackup)
+            if (startRes.isSuccess) {
+                val jobId = startRes.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        busyServiceIds = it.busyServiceIds + serviceId,
+                        lastFailedOperationCreateBackup = createBackup,
+                        activeOperationJob = com.example.servermonitor.data.model.AgentJobProgress(
+                            id = jobId,
+                            kind = "update",
+                            target = serviceId,
+                            status = "running",
+                            step = 0,
+                            steps = listOf(
+                                if (createBackup) "Backup /config" else "Prepare update",
+                                "Pull latest image",
+                                "Recreate & start",
+                                "Verify health"
+                            ),
+                            detail = "Starting update..."
+                        )
+                    )
+                }
+                repository.streamJobProgress(jobId).collect { progress ->
+                    _uiState.update { it.copy(activeOperationJob = progress) }
+                    if (progress.status == "done") {
+                        _uiState.update { it.copy(busyServiceIds = it.busyServiceIds - serviceId) }
+                        refresh()
+                    } else if (progress.status == "failed") {
+                        _uiState.update { it.copy(busyServiceIds = it.busyServiceIds - serviceId) }
+                    }
+                }
+            } else {
+                // Fallback for older agents / SSH mode
+                performServiceAction(
+                    serviceId = serviceId,
+                    successVerb = if (createBackup) "Backed up & updated" else "Updated",
+                    optimisticStatus = ServiceStatus.UPDATING
+                ) { repository.updateService(serviceId, createBackup) }
+            }
+        }
     }
 
     fun requestUpdateService(serviceId: String) {
@@ -1367,11 +1411,45 @@ class ServerMonitorViewModel(
     }
 
     fun openDeployStackDialog() {
-        _uiState.update { it.copy(showDeployStackDialog = true) }
+        _uiState.update {
+            it.copy(
+                showDeployStackDialog = true,
+                deployInitialProject = "",
+                deployInitialYaml = null
+            )
+        }
+        viewModelScope.launch {
+            repository.fetchUsedHostPorts().onSuccess { ports ->
+                if (ports.isNotEmpty()) {
+                    _uiState.update { it.copy(usedHostPorts = ports.toSet()) }
+                }
+            }
+        }
     }
 
     fun dismissDeployStackDialog() {
         _uiState.update { it.copy(showDeployStackDialog = false, isDeployingStack = false) }
+    }
+
+    fun dismissOperationJob() {
+        _uiState.update { it.copy(activeOperationJob = null) }
+    }
+
+    fun retryFailedOperation() {
+        val job = _uiState.value.activeOperationJob ?: return
+        if (job.kind == "deploy") {
+            _uiState.update {
+                it.copy(
+                    activeOperationJob = null,
+                    showDeployStackDialog = true,
+                    deployInitialProject = job.target,
+                    deployInitialYaml = it.lastFailedDeployYaml
+                )
+            }
+        } else {
+            val backup = _uiState.value.lastFailedOperationCreateBackup
+            updateService(job.target, createBackup = backup)
+        }
     }
 
     fun deployNewStack(project: String, content: String) {
@@ -1382,26 +1460,63 @@ class ServerMonitorViewModel(
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isDeployingStack = true) }
-            repository.deployNewStack(trimmedProject, content)
-                .onSuccess { msg ->
+            _uiState.update { it.copy(isDeployingStack = true, lastFailedDeployYaml = content) }
+            val startRes = repository.startDeployStackJob(trimmedProject, content)
+            if (startRes.isSuccess) {
+                val jobId = startRes.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        isDeployingStack = false,
+                        showDeployStackDialog = false,
+                        activeOperationJob = com.example.servermonitor.data.model.AgentJobProgress(
+                            id = jobId,
+                            kind = "deploy",
+                            target = trimmedProject,
+                            status = "running",
+                            step = 0,
+                            steps = listOf("Validate policy & YAML", "Pull images", "Start stack", "Verify containers"),
+                            detail = "Checking security policy & YAML syntax..."
+                        )
+                    )
+                }
+                repository.streamJobProgress(jobId).collect { progress ->
+                    _uiState.update { it.copy(activeOperationJob = progress) }
+                    if (progress.status == "done") {
+                        refresh()
+                    }
+                }
+            } else {
+                val err = startRes.exceptionOrNull()
+                val msg = err?.message ?: ""
+                if ("Not found" in msg || err is UnsupportedOperationException) {
+                    repository.deployNewStack(trimmedProject, content)
+                        .onSuccess { resMsg ->
+                            _uiState.update {
+                                it.copy(
+                                    isDeployingStack = false,
+                                    showDeployStackDialog = false,
+                                    snackbarMessage = resMsg
+                                )
+                            }
+                            refresh()
+                        }
+                        .onFailure { deployErr ->
+                            _uiState.update {
+                                it.copy(
+                                    isDeployingStack = false,
+                                    snackbarMessage = deployErr.message ?: "Failed to deploy stack"
+                                )
+                            }
+                        }
+                } else {
                     _uiState.update {
                         it.copy(
                             isDeployingStack = false,
-                            showDeployStackDialog = false,
-                            snackbarMessage = msg
-                        )
-                    }
-                    refresh()
-                }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(
-                            isDeployingStack = false,
-                            snackbarMessage = err.message ?: "Failed to deploy stack"
+                            snackbarMessage = msg.ifBlank { "Failed to start stack deployment" }
                         )
                     }
                 }
+            }
         }
     }
 

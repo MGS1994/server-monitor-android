@@ -53,6 +53,7 @@ data class ServerStatus(
     val agentVersion: String? = null,
     val readOnly: Boolean = false,
     val execDisabled: Boolean = false,
+    val usedHostPorts: List<Int> = emptyList(),
     val lastUpdatedEpochMs: Long
 ) {
     val memoryUsageFraction: Float
@@ -254,6 +255,19 @@ data class ComposeFileInfo(
     val path: String,
     val content: String,
     val writable: Boolean
+)
+
+@Immutable
+data class AgentJobProgress(
+    val id: String,
+    val kind: String,
+    val target: String,
+    val status: String,
+    val step: Int = 0,
+    val steps: List<String> = emptyList(),
+    val detail: String = "",
+    val error: String? = null,
+    val message: String? = null
 )
 
 @Immutable

@@ -102,7 +102,7 @@ fun ServiceDetailSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = service.name,
+                        text = formatServiceDisplayName(service.name),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold
                     )

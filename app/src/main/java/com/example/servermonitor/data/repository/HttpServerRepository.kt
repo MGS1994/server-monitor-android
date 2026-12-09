@@ -562,6 +562,87 @@ class HttpServerRepository(
         }
     }
 
+    override suspend fun startServiceUpdateJob(serviceId: String, createBackup: Boolean): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val query = if (createBackup) "?backup=true" else ""
+            val json = requestJson("POST", "$baseUrl/api/services/$serviceId/update/start$query", readTimeoutSec = 20)
+            json.getString("jobId")
+        }
+    }
+
+    override suspend fun startDeployStackJob(project: String, content: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("project", project)
+                put("content", content)
+            }
+            val json = requestJson("POST", "$baseUrl/api/stacks/deploy/start", readTimeoutSec = 20, jsonBody = body.toString())
+            json.getString("jobId")
+        }
+    }
+
+    override fun streamJobProgress(jobId: String): Flow<com.example.servermonitor.data.model.AgentJobProgress> = callbackFlow {
+        val targetBase = activeBaseUrl.ifBlank { baseUrl }
+        val reqBuilder = Request.Builder()
+            .url("$targetBase/api/jobs/$jobId/stream")
+            .header("Accept", "text/event-stream")
+        if (authToken.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $authToken")
+        }
+        val es = EventSources.createFactory(sseClient).newEventSource(
+            reqBuilder.build(),
+            object : EventSourceListener() {
+                override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                    runCatching {
+                        val obj = JSONObject(data)
+                        val stepsArr = obj.optJSONArray("steps") ?: JSONArray()
+                        val stepsList = buildList {
+                            for (i in 0 until stepsArr.length()) add(stepsArr.optString(i))
+                        }
+                        com.example.servermonitor.data.model.AgentJobProgress(
+                            id = obj.optString("id", jobId),
+                            kind = obj.optString("kind", ""),
+                            target = obj.optString("target", ""),
+                            status = obj.optString("status", "running"),
+                            step = obj.optInt("step", 0),
+                            steps = stepsList,
+                            detail = obj.optString("detail", ""),
+                            error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" },
+                            message = obj.optString("message", "").takeIf { it.isNotBlank() && it != "null" }
+                        )
+                    }.onSuccess { progress ->
+                        trySend(progress)
+                        if (progress.status == "done" || progress.status == "failed") {
+                            close()
+                        }
+                    }
+                }
+
+                override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                    close(t)
+                }
+
+                override fun onClosed(eventSource: EventSource) {
+                    close()
+                }
+            }
+        )
+        awaitClose { es.cancel() }
+    }
+
+    override suspend fun fetchUsedHostPorts(): Result<List<Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("GET", "$baseUrl/api/ports/used", readTimeoutSec = 10)
+            val arr = json.optJSONArray("ports") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val p = arr.optInt(i, -1)
+                    if (p in 1..65535) add(p)
+                }
+            }
+        }
+    }
+
     override suspend fun majorUpgradeService(serviceId: String, targetTag: String): Result<ServiceInfo> = withContext(Dispatchers.IO) {
         runCatching {
             val body = JSONObject().put("targetTag", targetTag)
@@ -849,6 +930,15 @@ class HttpServerRepository(
             agentVersion = agentVer,
             readOnly = srv.optBoolean("readOnly", false),
             execDisabled = srv.optBoolean("execDisabled", false),
+            usedHostPorts = buildList {
+                val arr = srv.optJSONArray("usedHostPorts")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optInt(i, -1)
+                        if (p in 1..65535) add(p)
+                    }
+                }
+            },
             lastUpdatedEpochMs = System.currentTimeMillis()
         )
 

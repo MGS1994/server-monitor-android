@@ -759,13 +759,24 @@ fun ServerDashboardScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (!readOnly && uiState.serverConfig.connectionMode == ConnectionMode.AGENT) {
-                                            OutlinedButton(
-                                                onClick = viewModel::openDeployStackDialog,
-                                                shape = RoundedCornerShape(50),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                                modifier = Modifier.height(38.dp)
+                                            Surface(
+                                                color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                                                shape = CircleShape,
+                                                border = androidx.compose.foundation.BorderStroke(
+                                                    1.dp,
+                                                    com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                                                )
                                             ) {
-                                                Text("+ Stack", maxLines = 1, softWrap = false)
+                                                IconButton(
+                                                    onClick = viewModel::openDeployStackDialog,
+                                                    modifier = Modifier.size(38.dp)
+                                                ) {
+                                                    Icon(
+                                                        androidx.compose.material.icons.Icons.Default.Add,
+                                                        contentDescription = "Deploy New Stack",
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
                                             }
                                             Surface(
                                                 color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
@@ -795,23 +806,58 @@ fun ServerDashboardScreen(
                                                 }
                                             }
                                         }
-                                        if (uiState.updatableCount > 0 && !readOnly) {
+                                    }
+                                }
+
+                                if (uiState.updatableCount > 0 && !readOnly) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "${uiState.updatableCount} update${if (uiState.updatableCount == 1) "" else "s"} ready",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
                                             FilledTonalButton(
                                                 onClick = { showUpdateAllConfirm = true },
                                                 enabled = !uiState.isUpdatingAll,
                                                 shape = RoundedCornerShape(50),
                                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                                modifier = Modifier.height(38.dp)
+                                                modifier = Modifier.height(34.dp)
                                             ) {
                                                 Text(
-                                                    text = if (uiState.isUpdatingAll) "Updating..."
-                                                    else "Update All (${uiState.updatableCount})",
+                                                    text = if (uiState.isUpdatingAll) "Updating..." else "Update All",
                                                     maxLines = 1,
                                                     softWrap = false
                                                 )
                                             }
                                         }
                                     }
+                                }
+
+                                uiState.activeOperationJob?.let { job ->
+                                    com.example.servermonitor.ui.components.OperationProgressCard(
+                                        job = job,
+                                        onRetry = viewModel::retryFailedOperation,
+                                        onViewLogs = if (job.kind == "update") {
+                                            { viewModel.openFullLogs(job.target) }
+                                        } else null,
+                                        onDismiss = viewModel::dismissOperationJob
+                                    )
                                 }
 
                                 OutlinedTextField(
@@ -1426,6 +1472,9 @@ fun ServerDashboardScreen(
     if (uiState.showDeployStackDialog) {
         com.example.servermonitor.ui.components.DeployStackDialog(
             isDeploying = uiState.isDeployingStack,
+            usedHostPorts = uiState.usedHostPorts,
+            initialProject = uiState.deployInitialProject,
+            initialYaml = uiState.deployInitialYaml,
             onDeploy = viewModel::deployNewStack,
             onDismiss = viewModel::dismissDeployStackDialog
         )

@@ -1,5 +1,6 @@
 package com.example.servermonitor.ui.components
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,5 +22,22 @@ class DeployStackYamlTest {
         assertTrue(yaml.contains("      - \"3001:3001\""))
         assertTrue(yaml.contains("      - \"./data:/app/data\""))
         assertTrue(yaml.contains("      - \"TZ=UTC\""))
+    }
+
+    @Test
+    fun portConflictHelpers_extractAndSuggestFreePort() {
+        val ports = extractHostPortsFromMappings("8080:80\n127.0.0.1:3001:3001/tcp")
+        assertEquals(listOf(8080, 3001), ports)
+        assertEquals(8082, findNextFreePort(8080, setOf(8080, 8081, 3001)))
+    }
+
+    @Test
+    fun formatServiceDisplayName_capitalizesBrandsAndCustomNames() {
+        assertEquals("Sonarr", formatServiceDisplayName("sonarr"))
+        assertEquals("Jellyfin", formatServiceDisplayName("jellyfin"))
+        assertEquals("Uptime Kuma", formatServiceDisplayName("uptime-kuma"))
+        assertEquals("Pi-hole", formatServiceDisplayName("pihole"))
+        assertEquals("qBittorrent", formatServiceDisplayName("qbittorrent"))
+        assertEquals("My Custom App", formatServiceDisplayName("my-custom-app"))
     }
 }

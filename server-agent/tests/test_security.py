@@ -328,6 +328,21 @@ class SecurityRegressionTests(unittest.TestCase):
                         "services:\n  web:\n    image: nginx:alpine\n",
                     )
 
+    def test_job_tracking_and_used_host_ports(self):
+        job_id = server_agent._create_job("deploy", "uptime-kuma", ["Validate", "Pull", "Start", "Verify"])
+        job = server_agent._get_job(job_id)
+        self.assertIsNotNone(job)
+        self.assertEqual(job["status"], "running")
+        server_agent._update_job(job_id, step=2, status="done", message="Deployed")
+        done_job = server_agent._get_job(job_id)
+        self.assertEqual(done_job["status"], "done")
+        self.assertEqual(done_job["step"], 2)
+
+        with mock.patch.object(server_agent, "run_cmd", return_value=(0, "0.0.0.0:3001->3001/tcp, :::8085->8085/tcp", "")):
+            ports = server_agent.get_used_host_ports()
+            self.assertIn(3001, ports)
+            self.assertIn(8085, ports)
+
 
 if __name__ == "__main__":
     unittest.main()

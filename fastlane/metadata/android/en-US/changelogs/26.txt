@@ -1,0 +1,4 @@
+- Live step-by-step progress cards for container updates and new stack deployments with Retry / View Logs recovery.
+- Branded homelab app icons (Sonarr, Jellyfin, qBittorrent, Pi-hole, Uptime Kuma, etc.) and capitalized service display names.
+- Automatic host port conflict detection and free-port suggestion in the + Stack wizard.
+- Redesigned 2-row Services header with compact + / refresh buttons and contextual Update All banner.

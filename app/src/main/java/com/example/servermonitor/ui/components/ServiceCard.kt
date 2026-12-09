@@ -92,22 +92,6 @@ fun ServiceCard(
         ServiceStatus.UPDATING -> StatusColors.updating
     }
 
-    val (badgeText, badgeColor) = remember(service.name) {
-        val lower = service.name.lowercase()
-        when {
-            "jellyfin" in lower -> "JF" to Color(0xFF8B5CF6)
-            "sonarr" in lower -> "SN" to Color(0xFF0EA5E9)
-            "prowlarr" in lower -> "PR" to Color(0xFFF97316)
-            "pihole" in lower -> "PH" to Color(0xFFEF4444)
-            "qbittorrent" in lower -> "QB" to Color(0xFF3B82F6)
-            "nginx" in lower -> "NX" to Color(0xFF10B981)
-            "mariadb" in lower -> "DB" to Color(0xFFF59E0B)
-            "redis" in lower -> "RD" to Color(0xFFDC2626)
-            "uptime" in lower -> "UK" to Color(0xFF22C55E)
-            else -> service.name.take(2).uppercase() to Color(0xFF64748B)
-        }
-    }
-
     var actionsExpanded by rememberSaveable(service.id) { mutableStateOf(false) }
 
     Surface(
@@ -128,21 +112,11 @@ fun ServiceCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(badgeColor.copy(alpha = 0.14f))
-                        .border(2.dp, statusColor, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeColor
-                    )
-                }
+                ServiceBrandBadge(
+                    serviceName = service.name,
+                    image = service.image,
+                    statusColor = statusColor
+                )
 
                 Spacer(modifier = Modifier.width(12.dp))
 
@@ -151,7 +125,7 @@ fun ServiceCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = service.name,
+                        text = formatServiceDisplayName(service.name),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,

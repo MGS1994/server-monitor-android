@@ -34,7 +34,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "2.12.0"
+AGENT_VERSION = "2.13.0"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -845,6 +845,7 @@ def get_history_samples(range_key):
 def refresh_snapshot_cache():
     global _cached_snapshot, _cached_snapshot_ts, _snapshot_seq
     server_metrics = get_host_metrics()
+    server_metrics["usedHostPorts"] = get_used_host_ports()
     _record_history_sample(server_metrics)
     snapshot = {
         "server": server_metrics,
@@ -856,6 +857,100 @@ def refresh_snapshot_cache():
         _snapshot_seq += 1
         _snapshot_cond.notify_all()
     return snapshot
+
+
+_JOBS_LOCK = threading.Lock()
+_JOBS_COND = threading.Condition(_JOBS_LOCK)
+_JOBS = {}
+_JOBS_ORDER = []
+
+
+def _create_job(kind, target, steps):
+    job_id = secrets.token_hex(8)
+    job = {
+        "id": job_id,
+        "kind": kind,
+        "target": target,
+        "status": "running",
+        "step": 0,
+        "steps": list(steps),
+        "detail": steps[0] if steps else "",
+        "error": None,
+        "message": None,
+        "updatedAt": time.time(),
+    }
+    with _JOBS_COND:
+        _JOBS[job_id] = job
+        _JOBS_ORDER.append(job_id)
+        while len(_JOBS_ORDER) > 50:
+            old = _JOBS_ORDER.pop(0)
+            _JOBS.pop(old, None)
+        _JOBS_COND.notify_all()
+    return job_id
+
+
+def _update_job(job_id, step=None, status=None, detail=None, error=None, message=None):
+    with _JOBS_COND:
+        job = _JOBS.get(job_id)
+        if not job:
+            return
+        if step is not None:
+            job["step"] = step
+        if status is not None:
+            job["status"] = status
+        if detail is not None:
+            job["detail"] = detail
+        if error is not None:
+            job["error"] = error
+        if message is not None:
+            job["message"] = message
+        job["updatedAt"] = time.time()
+        _JOBS_COND.notify_all()
+
+
+def _get_job(job_id):
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        return dict(job) if job else None
+
+
+def get_used_host_ports():
+    ports = set()
+    # 1. Read listening TCP/UDP sockets from /proc/net/* (no external tool required)
+    for proc_file in ("/proc/net/tcp", "/proc/net/tcp6", "/proc/net/udp", "/proc/net/udp6"):
+        try:
+            with open(proc_file, "r", encoding="utf-8", errors="ignore") as f:
+                lines = f.readlines()[1:]
+            for line in lines:
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                local_addr = parts[1]
+                st = parts[3]
+                # For tcp, 0A is TCP_LISTEN; for udp, 07 is UDP_CLOSE/unconnected bound
+                if proc_file.endswith(("tcp", "tcp6")) and st != "0A":
+                    continue
+                if ":" in local_addr:
+                    port_hex = local_addr.rsplit(":", 1)[1]
+                    try:
+                        p = int(port_hex, 16)
+                        if 1 <= p <= 65535:
+                            ports.add(p)
+                    except ValueError:
+                        pass
+        except OSError:
+            pass
+    # 2. Also include Docker published host ports
+    rc, out, _ = run_cmd(["docker", "ps", "--format", "{{.Ports}}"], timeout=4)
+    if rc == 0 and out:
+        for m in re.finditer(r":(\d+)->\d+", out):
+            try:
+                p = int(m.group(1))
+                if 1 <= p <= 65535:
+                    ports.add(p)
+            except ValueError:
+                pass
+    return sorted(ports)
 
 
 def get_cached_snapshot():
@@ -1741,7 +1836,7 @@ def _validate_compose_security_policy(content):
                 raise ValueError(f"Security policy blocked: sensitive host mount '{src}' is not allowed")
 
 
-def _deploy_new_stack(project, content):
+def _deploy_new_stack(project, content, progress_cb=None):
     if READ_ONLY:
         raise PermissionError("Agent is in read-only mode")
     if not ALLOW_STACK_DEPLOY:
@@ -1749,6 +1844,8 @@ def _deploy_new_stack(project, content):
     if not project or project == "Standalone" or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", project):
         raise ValueError("Invalid stack name (use 1-64 alphanumeric, dot, underscore, or hyphen characters)")
 
+    if progress_cb:
+        progress_cb(0, "Checking security policy & YAML syntax...")
     _validate_compose_security_policy(content)
 
     rc_ps, out_ps, _ = run_cmd(
@@ -1776,6 +1873,10 @@ def _deploy_new_stack(project, content):
         if rc_cfg != 0:
             raise ValueError(f"Compose validation failed: {err_cfg or 'invalid syntax'}")
         os.replace(tmp_path, compose_file)
+        if progress_cb:
+            progress_cb(1, f"Pulling images for {project}...")
+            run_cmd(["docker", "compose", "-f", compose_file, "pull"], timeout=180, cwd=stack_dir)
+            progress_cb(2, f"Starting stack {project} (docker compose up -d)...")
         rc_up, _, err_up = run_cmd(["docker", "compose", "-f", compose_file, "up", "-d"], timeout=180, cwd=stack_dir)
         if rc_up != 0:
             raise RuntimeError(err_up or "docker compose up -d failed")
@@ -1783,8 +1884,113 @@ def _deploy_new_stack(project, content):
         shutil.rmtree(stack_dir, ignore_errors=True)
         raise
 
+    if progress_cb:
+        progress_cb(3, "Verifying stack containers...")
     refresh_snapshot_cache()
     return {"message": f"Deployed stack {project}", "project": project, "path": compose_file}
+
+
+def _execute_service_update(service_id, create_backup=False, progress_cb=None):
+    if create_backup:
+        if progress_cb:
+            progress_cb(0, f"Backing up /config for {service_id}...")
+        _create_service_backup(service_id)
+    elif progress_cb:
+        progress_cb(0, f"Preparing update for {service_id}...")
+
+    rc, labels_json, err = run_cmd(
+        ["docker", "inspect", "-f", "{{json .Config.Labels}}", service_id]
+    )
+    if rc != 0:
+        raise RuntimeError(err or "Inspect failed")
+
+    labels = json.loads(labels_json or "{}") or {}
+    compose_dir = labels.get("com.docker.compose.project.working_dir")
+    compose_files = labels.get("com.docker.compose.project.config_files")
+    compose_service = labels.get("com.docker.compose.service")
+
+    rc_img, cur_img, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
+    cur_img = cur_img.strip() if rc_img == 0 else ""
+    cur_tag = cur_img.rsplit(":", 1)[-1] if ":" in cur_img else "latest"
+    with _update_check_lock:
+        cached_upd = _update_cache.get(cur_img)
+    target_new_tag = cached_upd[1] if cached_upd else None
+
+    compose_ok = False
+    cfg_list = [c.strip() for c in (compose_files or "").split(",") if c.strip()]
+    can_read_compose = bool(
+        compose_dir
+        and compose_service
+        and os.access(compose_dir, os.R_OK | os.X_OK)
+        and all(os.access(cfg, os.R_OK) for cfg in cfg_list)
+    )
+
+    if cur_tag != "latest" and target_new_tag and target_new_tag != "new-image":
+        updated_cfg = False
+        if can_read_compose:
+            img_repo = cur_img.rsplit(":", 1)[0]
+            for cfg in cfg_list:
+                if os.access(cfg, os.W_OK):
+                    with open(cfg, "r", encoding="utf-8") as f:
+                        content = f.read()
+                    new_content, count = re.subn(
+                        rf"({re.escape(img_repo)}:){re.escape(cur_tag)}\b",
+                        rf"\g<1>{target_new_tag}",
+                        content,
+                    )
+                    if count > 0:
+                        with open(cfg, "w", encoding="utf-8") as f:
+                            f.write(new_content)
+                        updated_cfg = True
+        if not updated_cfg:
+            raise FileExistsError(
+                f"Pinned tag ({cur_tag} -> {target_new_tag}) is in a root/CasaOS-managed "
+                f"compose file. Update it in CasaOS or switch the tag to :latest."
+            )
+
+    if progress_cb:
+        progress_cb(1, f"Pulling latest image ({cur_img or service_id})...")
+    if can_read_compose:
+        base_cmd = ["docker", "compose"]
+        for cfg in cfg_list:
+            base_cmd.extend(["-f", cfg])
+        rc1, _, _ = run_cmd(base_cmd + ["pull", compose_service], timeout=180, cwd=compose_dir)
+        if rc1 == 0:
+            if progress_cb:
+                progress_cb(2, f"Recreating & starting {service_id}...")
+            rc2, _, _ = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=120, cwd=compose_dir)
+            compose_ok = (rc2 == 0)
+
+    if not compose_ok:
+        logger.info("Using Watchtower one-shot update for %s", service_id)
+        if progress_cb:
+            progress_cb(2, f"Updating & recreating {service_id}...")
+        rc, _, err = run_cmd(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-v",
+                "/var/run/docker.sock:/var/run/docker.sock",
+                "containrrr/watchtower",
+                "--run-once",
+                "--cleanup",
+                service_id,
+            ],
+            timeout=180,
+        )
+        if rc != 0:
+            raise RuntimeError(err or "Watchtower update failed")
+
+    if progress_cb:
+        progress_cb(3, f"Verifying {service_id} health...")
+    rc_img2, new_img, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
+    if rc_img2 == 0 and new_img:
+        with _update_check_lock:
+            _update_cache[new_img.strip()] = (time.time(), None)
+    if cur_img:
+        with _update_check_lock:
+            _update_cache[cur_img] = (time.time(), None)
 
 
 def control_compose_stack(project, action):
@@ -2142,6 +2348,55 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
+        if path == "/api/ports/used":
+            try:
+                return self._send_json(200, {"ports": get_used_host_ports()})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m_job_stream = re.match(r"^/api/jobs/([a-fA-F0-9]+)/stream$", path)
+        if m_job_stream:
+            job_id = m_job_stream.group(1)
+            if not _get_job(job_id):
+                return self._send_json(404, {"error": "Job not found"})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            last_ts = -1.0
+            try:
+                while True:
+                    with _JOBS_COND:
+                        job = _JOBS.get(job_id)
+                        if not job:
+                            break
+                        if job["updatedAt"] == last_ts and job["status"] == "running":
+                            _JOBS_COND.wait(timeout=15.0)
+                            job = _JOBS.get(job_id)
+                        snap = dict(job) if job else None
+                    if not snap:
+                        break
+                    if snap["updatedAt"] != last_ts:
+                        last_ts = snap["updatedAt"]
+                        self.wfile.write(f"data: {json.dumps(snap)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                    else:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                    if snap["status"] in ("done", "failed"):
+                        break
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return
+
+        m_job_get = re.match(r"^/api/jobs/([a-fA-F0-9]+)$", path)
+        if m_job_get:
+            job = _get_job(m_job_get.group(1))
+            if not job:
+                return self._send_json(404, {"error": "Job not found"})
+            return self._send_json(200, job)
+
         m_backup_info = re.match(r"^/api/services/([^/]+)/backup-info$", path)
         if m_backup_info:
             service_id = m_backup_info.group(1)
@@ -2414,6 +2669,48 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
+        if path == "/api/stacks/deploy/start":
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length <= 0 or length > 600_000:
+                    return self._send_json(400, {"error": "Invalid compose payload size"})
+                raw_body = self.rfile.read(length).decode("utf-8")
+                payload = json.loads(raw_body)
+                if not isinstance(payload, dict):
+                    return self._send_json(400, {"error": "JSON object required"})
+                project = str(payload.get("project", "") or "").strip()
+                content = payload.get("content", "")
+                if READ_ONLY:
+                    return self._send_json(403, {"error": "Agent is in read-only mode"})
+                if not ALLOW_STACK_DEPLOY:
+                    return self._send_json(403, {"error": "Stack deployment is disabled by default (set ALLOW_STACK_DEPLOY=true to enable)"})
+                if not project or project == "Standalone" or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", project):
+                    return self._send_json(400, {"error": "Invalid stack name (use 1-64 alphanumeric, dot, underscore, or hyphen characters)"})
+                _validate_compose_security_policy(content)
+                self._audit("stack_deploy_start", project)
+                steps = ["Validate policy & YAML", "Pull images", "Start stack", "Verify containers"]
+                job_id = _create_job("deploy", project, steps)
+
+                def _run_deploy():
+                    try:
+                        res = _deploy_new_stack(
+                            project,
+                            content,
+                            progress_cb=lambda st, det: _update_job(job_id, step=st, detail=det),
+                        )
+                        _update_job(job_id, step=3, status="done", detail=res.get("message", "Deployed"), message=res.get("message", "Deployed"))
+                    except Exception as ex:
+                        _update_job(job_id, status="failed", detail=str(ex), error=str(ex))
+
+                threading.Thread(target=_run_deploy, daemon=True).start()
+                return self._send_json(202, {"jobId": job_id})
+            except PermissionError as e:
+                return self._send_json(403, {"error": str(e)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
         if path == "/api/stacks/deploy":
             try:
                 length = int(self.headers.get("Content-Length", "0") or "0")
@@ -2628,6 +2925,43 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
+        m_upd_start = re.match(r"^/api/services/([^/]+)/update/start$", path)
+        if m_upd_start:
+            service_id = m_upd_start.group(1)
+            try:
+                validate_service_id(service_id)
+                create_backup = qs.get("backup", ["false"])[0].lower() in ("1", "true", "yes")
+                self._audit("service_update_start", service_id)
+                steps = [
+                    "Backup /config" if create_backup else "Prepare update",
+                    "Pull latest image",
+                    "Recreate & start",
+                    "Verify health",
+                ]
+                job_id = _create_job("update", service_id, steps)
+
+                def _run_upd():
+                    try:
+                        _execute_service_update(
+                            service_id,
+                            create_backup=create_backup,
+                            progress_cb=lambda st, det: _update_job(job_id, step=st, detail=det),
+                        )
+                        time.sleep(0.2)
+                        refresh_snapshot_cache()
+                        _update_job(job_id, step=3, status="done", detail=f"Updated {service_id}", message=f"Updated {service_id}")
+                    except Exception as ex:
+                        _update_job(job_id, status="failed", detail=str(ex), error=str(ex))
+
+                threading.Thread(target=_run_upd, daemon=True).start()
+                return self._send_json(202, {"jobId": job_id})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
         m = re.match(r"^/api/services/([^/]+)/(start|pause|stop|restart|update|restore|remove)$", path)
         if not m:
             return self._send_json(404, {"error": "Not found"})
@@ -2673,99 +3007,11 @@ class AgentHandler(BaseHTTPRequestHandler):
                 refresh_snapshot_cache()
                 return self._send_json(200, {"message": f"Removed {service_id}"})
             elif action == "update":
-                if qs.get("backup", ["false"])[0].lower() in ("1", "true", "yes"):
-                    _create_service_backup(service_id)
-                rc, labels_json, err = run_cmd(
-                    ["docker", "inspect", "-f", "{{json .Config.Labels}}", service_id]
-                )
-                if rc != 0:
-                    return self._send_json(500, {"error": err or "Inspect failed"})
-
-                labels = json.loads(labels_json or "{}") or {}
-                compose_dir = labels.get("com.docker.compose.project.working_dir")
-                compose_files = labels.get("com.docker.compose.project.config_files")
-                compose_service = labels.get("com.docker.compose.service")
-
-                rc_img, cur_img, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
-                cur_img = cur_img.strip() if rc_img == 0 else ""
-                cur_tag = cur_img.rsplit(":", 1)[-1] if ":" in cur_img else "latest"
-                with _update_check_lock:
-                    cached_upd = _update_cache.get(cur_img)
-                target_new_tag = cached_upd[1] if cached_upd else None
-
-                compose_ok = False
-                cfg_list = [c.strip() for c in (compose_files or "").split(",") if c.strip()]
-                can_read_compose = bool(
-                    compose_dir
-                    and compose_service
-                    and os.access(compose_dir, os.R_OK | os.X_OK)
-                    and all(os.access(cfg, os.R_OK) for cfg in cfg_list)
-                )
-
-                if cur_tag != "latest" and target_new_tag and target_new_tag != "new-image":
-                    updated_cfg = False
-                    if can_read_compose:
-                        img_repo = cur_img.rsplit(":", 1)[0]
-                        for cfg in cfg_list:
-                            if os.access(cfg, os.W_OK):
-                                with open(cfg, "r", encoding="utf-8") as f:
-                                    content = f.read()
-                                new_content, count = re.subn(
-                                    rf"({re.escape(img_repo)}:){re.escape(cur_tag)}\b",
-                                    rf"\g<1>{target_new_tag}",
-                                    content,
-                                )
-                                if count > 0:
-                                    with open(cfg, "w", encoding="utf-8") as f:
-                                        f.write(new_content)
-                                    updated_cfg = True
-                    if not updated_cfg:
-                        return self._send_json(
-                            409,
-                            {
-                                "error": (
-                                    f"Pinned tag ({cur_tag} -> {target_new_tag}) is in a root/CasaOS-managed "
-                                    f"compose file. Update it in CasaOS or switch the tag to :latest."
-                                )
-                            },
-                        )
-
-                if can_read_compose:
-                    base_cmd = ["docker", "compose"]
-                    for cfg in cfg_list:
-                        base_cmd.extend(["-f", cfg])
-                    rc1, _, _ = run_cmd(base_cmd + ["pull", compose_service], timeout=180, cwd=compose_dir)
-                    if rc1 == 0:
-                        rc2, _, _ = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=120, cwd=compose_dir)
-                        compose_ok = (rc2 == 0)
-
-                if not compose_ok:
-                    logger.info("Using Watchtower one-shot update for %s", service_id)
-                    rc, _, err = run_cmd(
-                        [
-                            "docker",
-                            "run",
-                            "--rm",
-                            "-v",
-                            "/var/run/docker.sock:/var/run/docker.sock",
-                            "containrrr/watchtower",
-                            "--run-once",
-                            "--cleanup",
-                            service_id,
-                        ],
-                        timeout=180,
-                    )
-                    if rc != 0:
-                        return self._send_json(500, {"error": err or "Watchtower update failed"})
-
-                # Clear cached update status for this container's image after update
-                rc_img2, new_img, _ = run_cmd(["docker", "inspect", "-f", "{{.Config.Image}}", service_id])
-                if rc_img2 == 0 and new_img:
-                    with _update_check_lock:
-                        _update_cache[new_img.strip()] = (time.time(), None)
-                if cur_img:
-                    with _update_check_lock:
-                        _update_cache[cur_img] = (time.time(), None)
+                create_backup = qs.get("backup", ["false"])[0].lower() in ("1", "true", "yes")
+                try:
+                    _execute_service_update(service_id, create_backup=create_backup)
+                except FileExistsError as e:
+                    return self._send_json(409, {"error": str(e)})
 
             time.sleep(0.2)
             snapshot = refresh_snapshot_cache()

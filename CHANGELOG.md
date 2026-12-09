@@ -2,6 +2,13 @@
 
 All notable changes to **Server Monitor** are documented here.
 
+## [2.13.0] - 2026-12-09
+### Added & Improved
+- **Live Step-by-Step Progress (Updates & New Stacks)**: Real-time SSE job progress card (`Backup /config` → `Pull image` → `Recreate/Start` → `Verify health`) with animated progress bar and error recovery (`Edit & Retry` / `Retry` / `View Logs`).
+- **Real App Icons & Capitalized Service Names**: Bundled crisp vector brand icons (Sonarr, Radarr, Prowlarr, Jellyfin, qBittorrent, Pi-hole, Uptime Kuma, Redis, MariaDB, Nginx, Vaultwarden, Portainer) and smart title-case formatting (`Sonarr`, `Uptime Kuma`, `Pi-hole`).
+- **Automatic Port Conflict Detection**: Agent reports bound host ports (`/api/ports/used` & snapshot) and `+ Stack` warns when a port is in use with a 1-tap `Use <free port>` suggestion.
+- **Redesigned Services Header**: Clean 2-row header with compact `+` & `↻` icon buttons and a contextual `Update All` banner when updates are ready.
+
 ## [2.12.0] - 2026-12-09
 ### Added
 - **Deploy New Stack & Service Wizard (`+ Stack`)**: Deploy new Docker Compose stacks directly from the Services tab using **Quick Form**, **Homelab App Presets** (Uptime Kuma, Vaultwarden, Pi-hole, Jellyfin, Nginx), or raw **YAML**.

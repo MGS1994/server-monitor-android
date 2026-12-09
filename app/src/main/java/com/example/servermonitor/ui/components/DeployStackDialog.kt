@@ -129,14 +129,47 @@ internal fun buildComposeYamlFromForm(
     return sb.toString()
 }
 
+internal fun extractHostPortsFromMappings(portMapping: String): List<Int> {
+    return portMapping.lines()
+        .map { it.trim().trim('"', '\'') }
+        .filter { it.isNotEmpty() && ":" in it }
+        .mapNotNull { line ->
+            // Supports "8080:80", "127.0.0.1:8080:80/tcp"
+            val parts = line.substringBefore("/").split(":")
+            val hostStr = if (parts.size >= 3) parts[parts.size - 2] else parts[0]
+            hostStr.toIntOrNull()?.takeIf { it in 1..65535 }
+        }
+        .distinct()
+}
+
+internal fun extractHostPortsFromYaml(yaml: String): List<Int> {
+    val ports = mutableListOf<Int>()
+    val regex = Regex("""["']?(?:\d{1,3}(?:\.\d{1,3}){3}:)?(\d{1,5}):\d{1,5}(?:/(?:tcp|udp))?["']?""")
+    regex.findAll(yaml).forEach { m ->
+        m.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..65535 }?.let { ports.add(it) }
+    }
+    return ports.distinct()
+}
+
+internal fun findNextFreePort(preferred: Int, usedPorts: Set<Int>): Int {
+    var candidate = preferred.coerceIn(1024, 65000)
+    while (candidate in usedPorts && candidate < 65535) {
+        candidate++
+    }
+    return candidate
+}
+
 @Composable
 fun DeployStackDialog(
     isDeploying: Boolean,
+    usedHostPorts: Set<Int> = emptySet(),
+    initialProject: String = "",
+    initialYaml: String? = null,
     onDeploy: (project: String, content: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Quick Form, 1 = Presets, 2 = YAML
-    var stackName by remember { mutableStateOf("") }
+    var selectedTab by remember { mutableIntStateOf(if (initialYaml != null) 2 else 0) } // 0 = Quick Form, 1 = Presets, 2 = YAML
+    var stackName by remember { mutableStateOf(initialProject) }
     var imageName by remember { mutableStateOf("") }
     var portMapping by remember { mutableStateOf("") }
     var volumeMapping by remember { mutableStateOf("") }
@@ -144,7 +177,8 @@ fun DeployStackDialog(
     var restartPolicy by remember { mutableStateOf("unless-stopped") }
     var yamlContent by remember {
         mutableStateOf(
-            "services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - \"8088:80\"\n"
+            initialYaml
+                ?: "services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - \"8088:80\"\n"
         )
     }
     var showConfirm by remember { mutableStateOf(false) }
@@ -260,6 +294,52 @@ fun DeployStackDialog(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            val enteredPorts = remember(portMapping) { extractHostPortsFromMappings(portMapping) }
+                            val conflictingPorts = remember(enteredPorts, usedHostPorts) {
+                                enteredPorts.filter { it in usedHostPorts }
+                            }
+                            if (enteredPorts.isNotEmpty() && usedHostPorts.isNotEmpty()) {
+                                if (conflictingPorts.isNotEmpty()) {
+                                    val firstConflict = conflictingPorts.first()
+                                    val suggested = findNextFreePort(firstConflict + 1, usedHostPorts)
+                                    Surface(
+                                        color = com.example.servermonitor.ui.theme.StatusColors.paused.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "⚠ Port $firstConflict is already in use",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = com.example.servermonitor.ui.theme.StatusColors.paused,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    portMapping = portMapping.replaceFirst(
+                                                        "$firstConflict:",
+                                                        "$suggested:"
+                                                    )
+                                                }
+                                            ) {
+                                                Text("Use $suggested")
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = "✓ Port ${enteredPorts.joinToString(", ")} available",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = com.example.servermonitor.ui.theme.StatusColors.running
+                                    )
+                                }
+                            }
                             OutlinedTextField(
                                 value = volumeMapping,
                                 onValueChange = { volumeMapping = it },
