@@ -7,7 +7,8 @@ import android.service.quicksettings.TileService
 import com.example.servermonitor.MainActivity
 import com.example.servermonitor.data.repository.ConnectionMode
 import com.example.servermonitor.data.repository.HttpServerRepository
-import com.example.servermonitor.data.repository.ServerConfigStore
+import com.example.servermonitor.data.repository.HttpTlsKeyStore
+import com.example.servermonitor.data.repository.SharedPrefsServerConfigStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,7 +21,7 @@ class ServerTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         val tile = qsTile ?: return
-        val cfg = ServerConfigStore(applicationContext).load()
+        val cfg = SharedPrefsServerConfigStore(applicationContext).load()
         if (cfg.useDemoMode) {
             tile.state = Tile.STATE_ACTIVE
             tile.label = "Server Monitor"
@@ -43,9 +44,9 @@ class ServerTileService : TileService() {
         scope.launch {
             val repo = HttpServerRepository(
                 baseUrl = cfg.normalizedBaseUrl,
-                fallbackBaseUrl = cfg.normalizedFallbackUrl,
                 authToken = cfg.authToken,
-                context = applicationContext
+                fallbackBaseUrl = cfg.normalizedFallbackUrl,
+                tlsKeyStore = HttpTlsKeyStore(applicationContext)
             )
             val snap = repo.fetchSnapshot().getOrNull()
             tile.label = snap?.server?.name ?: "Server Monitor"

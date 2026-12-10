@@ -1620,7 +1620,7 @@ fun ServerDashboardScreen(
     if (uiState.showMultiServerGrid) {
         com.example.servermonitor.ui.components.MultiServerGridDialog(
             profiles = uiState.serverConfig.profiles,
-            activeProfileId = uiState.serverConfig.activeProfileId,
+            activeProfileId = uiState.serverConfig.activeProfileId ?: "",
             summaries = uiState.multiServerSummaries,
             isLoading = uiState.isLoadingMultiServer,
             onRefresh = viewModel::refreshMultiServerGrid,
