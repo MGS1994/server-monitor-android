@@ -1,0 +1,6 @@
+- Fix Test Connection & Latency and probeHealth HTTP 404 (/api/health + /api/status fallback).
+- Accurate 1h / 24h / 7d Network History (Avg + Peak) separated from 2s Live cache.
+- WorkManager background job notifications (works when minimized or closed) + /api/jobs/latest recovery.
+- Dynamic inactivity-based docker pull timeout for large multi-GB images.
+- Per-Service Storage breakdown in Service Detail + ANSI-free container logs.
+- Auto App-Update pop-up on every fresh app launch (with Later and Skip options).

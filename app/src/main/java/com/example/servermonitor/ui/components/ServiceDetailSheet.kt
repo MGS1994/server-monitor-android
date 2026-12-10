@@ -156,6 +156,9 @@ fun ServiceDetailSheet(
                 }
                 DetailRow("Network I/O", netText)
             }
+            inspectInfo?.storageSummary?.let { storage ->
+                DetailRow("Storage", storage)
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -297,7 +300,7 @@ fun ServiceDetailSheet(
                     } else {
                         service.recentLogs.forEach { line ->
                             Text(
-                                text = line,
+                                text = stripAnsiCodes(line),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier.padding(vertical = 2.dp)

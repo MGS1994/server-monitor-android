@@ -73,6 +73,8 @@ data class ServerMonitorUiState(
     val historicalMemory: List<Float> = emptyList(),
     val historicalNetIn: List<Float> = emptyList(),
     val historicalNetOut: List<Float> = emptyList(),
+    val historicalNetInPeak: List<Float> = emptyList(),
+    val historicalNetOutPeak: List<Float> = emptyList(),
     val isLoadingHistory: Boolean = false,
     val serviceCpuHistory: Map<String, List<Float>> = emptyMap(),
     val showHostToolsSheet: Boolean = false,
@@ -154,6 +156,12 @@ data class ServerMonitorUiState(
 
     val displayedNetOutHistory: List<Float>
         get() = if (selectedHistoryRange == HistoryRange.LIVE) networkOutHistory else historicalNetOut
+
+    val displayedNetInPeakHistory: List<Float>
+        get() = if (selectedHistoryRange == HistoryRange.LIVE) networkInHistory else historicalNetInPeak
+
+    val displayedNetOutPeakHistory: List<Float>
+        get() = if (selectedHistoryRange == HistoryRange.LIVE) networkOutHistory else historicalNetOutPeak
 
     val filteredServices: List<ServiceInfo>
         get() {
@@ -290,13 +298,24 @@ class ServerMonitorViewModel(
                     repository.fetchJobStatus(runningJob.id).onSuccess { latest ->
                         _uiState.update { it.copy(activeOperationJob = latest) }
                         if (latest.status == "done") {
+                            appContext?.let { com.example.servermonitor.notifications.JobWatcherWorker.cancel(it, latest.id) }
                             if (latest.kind == "update") {
                                 _uiState.update { it.copy(busyServiceIds = it.busyServiceIds - latest.target) }
                             }
                             refresh()
                             if (latest.kind == "cleanup") refreshDockerResources()
                         } else if (latest.status == "failed" && latest.kind == "update") {
+                            appContext?.let { com.example.servermonitor.notifications.JobWatcherWorker.cancel(it, latest.id) }
                             _uiState.update { it.copy(busyServiceIds = it.busyServiceIds - latest.target) }
+                        }
+                    }
+                }
+            } else if (_uiState.value.activeOperationJob == null) {
+                viewModelScope.launch {
+                    repository.fetchLatestJob().onSuccess { latest ->
+                        if (latest != null && latest.status == "running") {
+                            _uiState.update { it.copy(activeOperationJob = latest) }
+                            streamAndTrackJob(latest.id)
                         }
                     }
                 }
@@ -312,11 +331,13 @@ class ServerMonitorViewModel(
         onDone: () -> Unit = {},
         onFailed: () -> Unit = {}
     ) {
+        appContext?.let { com.example.servermonitor.notifications.JobWatcherWorker.enqueue(it, jobId) }
         repository.streamJobProgress(jobId)
-            .catch { /* SSE dropped when minimized/backgrounded; recovered via fetchJobStatus on resume */ }
+            .catch { /* SSE dropped when minimized/backgrounded; recovered via WorkManager & fetchJobStatus */ }
             .collect { progress ->
                 _uiState.update { it.copy(activeOperationJob = progress) }
                 if (progress.status == "done") {
+                    appContext?.let { com.example.servermonitor.notifications.JobWatcherWorker.cancel(it, jobId) }
                     onDone()
                     if (!isAppForeground) {
                         alertNotifier?.notify(
@@ -326,6 +347,7 @@ class ServerMonitorViewModel(
                         )
                     }
                 } else if (progress.status == "failed") {
+                    appContext?.let { com.example.servermonitor.notifications.JobWatcherWorker.cancel(it, jobId) }
                     onFailed()
                     if (!isAppForeground) {
                         alertNotifier?.notify(
@@ -519,52 +541,40 @@ class ServerMonitorViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingHistory = true) }
 
-            // 1. Load cached samples from Room immediately
-            if (metricsHistoryDao != null) {
-                val cached = metricsHistoryDao.getSamplesSince(serverKey, sinceMs)
-                if (cached.isNotEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            historicalCpu = cached.map { s -> s.cpuPercent },
-                            historicalMemory = cached.map { s -> s.memoryPercent },
-                            historicalNetIn = cached.map { s -> s.networkInMbps },
-                            historicalNetOut = cached.map { s -> s.networkOutMbps }
-                        )
-                    }
-                }
-            }
-
-            // 2. Sync fresh samples from server and cache in Room
+            // Fetch server-aggregated history directly so 2s Live Room samples never pollute 1h/24h/7d buckets;
+            // fall back to Room only if the server is temporarily unreachable.
             repository.fetchHistory(range)
                 .onSuccess { samples ->
-                    if (metricsHistoryDao != null && samples.isNotEmpty()) {
-                        val entities = samples.map { s ->
-                            MetricsHistoryEntity(
-                                serverKey = serverKey,
-                                timestampMs = s.timestampMs,
-                                cpuPercent = s.cpuPercent,
-                                memoryPercent = s.memoryPercent,
-                                diskPercent = s.diskPercent,
-                                networkInMbps = s.networkInMbps,
-                                networkOutMbps = s.networkOutMbps
-                            )
-                        }
-                        metricsHistoryDao.insertAll(entities)
-                        metricsHistoryDao.pruneOlderThan(
-                            System.currentTimeMillis() - HistoryRange.SEVEN_DAYS.durationMs
-                        )
-                    }
                     _uiState.update {
                         it.copy(
                             historicalCpu = samples.map { s -> s.cpuPercent },
                             historicalMemory = samples.map { s -> s.memoryPercent },
                             historicalNetIn = samples.map { s -> s.networkInMbps },
                             historicalNetOut = samples.map { s -> s.networkOutMbps },
+                            historicalNetInPeak = samples.map { s -> s.networkInPeakMbps },
+                            historicalNetOutPeak = samples.map { s -> s.networkOutPeakMbps },
                             isLoadingHistory = false
                         )
                     }
                 }
                 .onFailure {
+                    if (metricsHistoryDao != null) {
+                        val cached = metricsHistoryDao.getSamplesSince(serverKey, sinceMs)
+                        if (cached.isNotEmpty()) {
+                            _uiState.update {
+                                it.copy(
+                                    historicalCpu = cached.map { s -> s.cpuPercent },
+                                    historicalMemory = cached.map { s -> s.memoryPercent },
+                                    historicalNetIn = cached.map { s -> s.networkInMbps },
+                                    historicalNetOut = cached.map { s -> s.networkOutMbps },
+                                    historicalNetInPeak = cached.map { s -> s.networkInMbps },
+                                    historicalNetOutPeak = cached.map { s -> s.networkOutMbps },
+                                    isLoadingHistory = false
+                                )
+                            }
+                            return@launch
+                        }
+                    }
                     _uiState.update { it.copy(isLoadingHistory = false) }
                 }
         }

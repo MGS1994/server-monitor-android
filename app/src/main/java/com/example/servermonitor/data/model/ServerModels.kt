@@ -300,7 +300,8 @@ data class AgentJobProgress(
 data class ContainerInspectInfo(
     val mounts: List<ContainerMount>,
     val networks: List<ContainerNetwork>,
-    val env: List<ContainerEnvVar>
+    val env: List<ContainerEnvVar>,
+    val storageSummary: String? = null
 )
 
 enum class HistoryRange(val label: String, val apiKey: String, val durationMs: Long) {
@@ -317,7 +318,9 @@ data class MetricsSample(
     val memoryPercent: Float,
     val diskPercent: Float,
     val networkInMbps: Float,
-    val networkOutMbps: Float
+    val networkOutMbps: Float,
+    val networkInPeakMbps: Float = networkInMbps,
+    val networkOutPeakMbps: Float = networkOutMbps
 )
 
 /**

@@ -216,13 +216,14 @@ fun ServiceLogsDialog(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 items(filteredLogs) { line ->
+                                    val cleanLine = stripAnsiCodes(line)
                                     val lineColor = when {
-                                        line.contains("err", ignoreCase = true) || line.contains("fail", ignoreCase = true) -> Color(0xFFF87171)
-                                        line.contains("warn", ignoreCase = true) -> Color(0xFFFBBF24)
+                                        cleanLine.contains("err", ignoreCase = true) || cleanLine.contains("fail", ignoreCase = true) -> Color(0xFFF87171)
+                                        cleanLine.contains("warn", ignoreCase = true) -> Color(0xFFFBBF24)
                                         else -> Color(0xFFE2E8F0)
                                     }
                                     Text(
-                                        text = line,
+                                        text = cleanLine,
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = FontFamily.Monospace,
                                         color = lineColor

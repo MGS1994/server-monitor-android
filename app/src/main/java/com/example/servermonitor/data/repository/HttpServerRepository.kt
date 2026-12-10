@@ -230,14 +230,18 @@ class HttpServerRepository(
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
+                    val netIn = obj.optDouble("netIn", 0.0).toFloat()
+                    val netOut = obj.optDouble("netOut", 0.0).toFloat()
                     add(
                         MetricsSample(
                             timestampMs = obj.optLong("ts", 0L),
                             cpuPercent = obj.optDouble("cpu", 0.0).toFloat(),
                             memoryPercent = obj.optDouble("mem", 0.0).toFloat(),
                             diskPercent = obj.optDouble("disk", 0.0).toFloat(),
-                            networkInMbps = obj.optDouble("netIn", 0.0).toFloat(),
-                            networkOutMbps = obj.optDouble("netOut", 0.0).toFloat()
+                            networkInMbps = netIn,
+                            networkOutMbps = netOut,
+                            networkInPeakMbps = obj.optDouble("netInPeak", netIn.toDouble()).toFloat(),
+                            networkOutPeakMbps = obj.optDouble("netOutPeak", netOut.toDouble()).toFloat()
                         )
                     )
                 }
@@ -725,17 +729,31 @@ class HttpServerRepository(
             var agentVer: String? = null
             val t0 = System.currentTimeMillis()
             try {
-                val health = executeJsonRequest("GET", "$baseUrl/api/health", 5L, "{}")
-                pOk = true
-                pMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                agentVer = health.optString("agentVersion", "").takeIf { it.isNotBlank() }
                 try {
+                    val health = executeJsonRequest("GET", "$baseUrl/api/health", 5L, "{}")
+                    pOk = true
+                    pMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    agentVer = health.optString("agentVersion", "").takeIf { it.isNotBlank() }
+                } catch (e: HttpStatusException) {
+                    if (e.code != 404) throw e
+                    // Older agent (<3.1.1) without /api/health — fall back to /api/status
+                }
+                try {
+                    val tStatus = System.currentTimeMillis()
                     val st = executeJsonRequest("GET", "$baseUrl/api/status", 5L, "{}")
+                    if (!pOk) {
+                        pOk = true
+                        pMs = (System.currentTimeMillis() - tStatus).coerceAtLeast(1L)
+                    }
                     authOk = true
                     if (agentVer == null) {
                         agentVer = st.optJSONObject("server")?.optString("agentVersion", "")?.takeIf { it.isNotBlank() }
                     }
                 } catch (e: HttpStatusException) {
+                    if (!pOk && (e.code == 401 || e.code == 403)) {
+                        pOk = true
+                        pMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    }
                     pErr = if (e.code == 401 || e.code == 403) "Invalid Bearer Token (HTTP ${e.code})" else e.message
                 }
             } catch (e: Exception) {
@@ -748,12 +766,29 @@ class HttpServerRepository(
             if (fallbackBaseUrl.isNotBlank()) {
                 val tf = System.currentTimeMillis()
                 try {
-                    executeJsonRequest("GET", "$fallbackBaseUrl/api/health", 4L, "{}")
-                    fOk = true
-                    fMs = (System.currentTimeMillis() - tf).coerceAtLeast(1L)
-                    if (!authOk) {
-                        runCatching { executeJsonRequest("GET", "$fallbackBaseUrl/api/status", 4L, "{}") }
-                            .onSuccess { authOk = true }
+                    try {
+                        executeJsonRequest("GET", "$fallbackBaseUrl/api/health", 4L, "{}")
+                        fOk = true
+                        fMs = (System.currentTimeMillis() - tf).coerceAtLeast(1L)
+                    } catch (e: HttpStatusException) {
+                        if (e.code != 404) throw e
+                    }
+                    if (!fOk || !authOk) {
+                        try {
+                            val tfs = System.currentTimeMillis()
+                            executeJsonRequest("GET", "$fallbackBaseUrl/api/status", 4L, "{}")
+                            if (!fOk) {
+                                fOk = true
+                                fMs = (System.currentTimeMillis() - tfs).coerceAtLeast(1L)
+                            }
+                            authOk = true
+                        } catch (e: HttpStatusException) {
+                            if (!fOk && (e.code == 401 || e.code == 403)) {
+                                fOk = true
+                                fMs = (System.currentTimeMillis() - tf).coerceAtLeast(1L)
+                            }
+                            if (!fOk) fErr = e.message
+                        }
                     }
                 } catch (e: Exception) {
                     fErr = e.message ?: "Unreachable"
@@ -801,7 +836,14 @@ class HttpServerRepository(
                 .readTimeout(1500, TimeUnit.MILLISECONDS)
                 .build()
             val req = Request.Builder().url("$targetBase/api/health").get().build()
-            probeClient.newCall(req).execute().use { it.isSuccessful }
+            probeClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) return true
+                if (resp.code != 404) return false
+            }
+            val statusReq = Request.Builder().url("$targetBase/api/status").apply {
+                if (authToken.isNotBlank()) header("Authorization", "Bearer $authToken")
+            }.get().build()
+            probeClient.newCall(statusReq).execute().use { it.isSuccessful || it.code == 401 || it.code == 403 }
         } catch (_: Exception) {
             false
         }
@@ -988,7 +1030,12 @@ class HttpServerRepository(
                     )
                 }
             }
-            ContainerInspectInfo(mounts = mounts, networks = networks, env = env)
+            ContainerInspectInfo(
+                mounts = mounts,
+                networks = networks,
+                env = env,
+                storageSummary = json.optString("storageSummary", "").takeIf { it.isNotBlank() }
+            )
         }
     }
 

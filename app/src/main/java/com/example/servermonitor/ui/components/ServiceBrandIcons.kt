@@ -100,6 +100,10 @@ fun formatVersionLabel(raw: String?): String {
     return if (stripped.firstOrNull()?.isDigit() == true) "v$stripped" else cleaned
 }
 
+private val ANSI_ESCAPE_REGEX = Regex("""\u001B\[[0-9;]*[A-Za-z]""")
+
+fun stripAnsiCodes(text: String): String = ANSI_ESCAPE_REGEX.replace(text, "")
+
 private enum class ServiceBrand {
     JELLYFIN, SONARR, RADARR, PROWLARR, PIHOLE, QBITTORRENT,
     NGINX, MARIADB, REDIS, UPTIME_KUMA, VAULTWARDEN, PORTAINER, GENERIC

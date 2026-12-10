@@ -464,6 +464,44 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("Disk Alert", captured["data"])
         self.assertIn("Root at 95%", captured["data"])
 
+    def test_streaming_idle_and_container_storage_summary(self):
+        rc, out, err = server_agent.run_cmd_streaming_idle(
+            ["python3", "-c", "print('line1'); print('line2')"],
+            idle_timeout=5,
+            max_timeout=10,
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("line1", out)
+        self.assertIn("line2", out)
+        self.assertEqual(err, "")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with open(os.path.join(tmpdir, "db.sqlite"), "wb") as f:
+                f.write(b"x" * (2 * 1024 * 1024))
+            fake_container = {
+                "Image": "sha256:abc",
+                "SizeRw": 5 * 1024 * 1024,
+                "Mounts": [
+                    {"Type": "bind", "Source": tmpdir, "Destination": "/config"},
+                    {"Type": "bind", "Source": "/media", "Destination": "/media"},
+                ],
+            }
+            with mock.patch.object(
+                server_agent,
+                "run_cmd",
+                side_effect=[
+                    (0, str(200 * 1024 * 1024), ""),
+                    (0, f"{2 * 1024 * 1024}\t{tmpdir}", ""),
+                ],
+            ):
+                storage = server_agent._compute_container_storage(fake_container)
+                self.assertEqual(storage["imageSizeMb"], 200.0)
+                self.assertEqual(storage["containerRwMb"], 5.0)
+                self.assertEqual(storage["dataSizeMb"], 2.0)
+                self.assertIn("200 MB image", storage["storageSummary"])
+                self.assertIn("5.0 MB layer", storage["storageSummary"])
+                self.assertIn("2.0 MB data", storage["storageSummary"])
+
 
 if __name__ == "__main__":
     unittest.main()

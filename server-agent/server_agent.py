@@ -34,7 +34,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "3.1.0"
+AGENT_VERSION = "3.1.1"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -181,6 +181,78 @@ def get_cpu_percent():
 def run_cmd(args, timeout=15, cwd=None):
     res = subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=cwd)
     return res.returncode, res.stdout.strip(), res.stderr.strip()
+
+
+def run_cmd_streaming_idle(args, idle_timeout=180, max_timeout=3600, cwd=None, line_cb=None):
+    """Run a command with an inactivity timeout that resets whenever output is produced."""
+    import queue
+
+    proc = subprocess.Popen(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        cwd=cwd,
+    )
+    q = queue.Queue()
+
+    def _reader():
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                q.put(line)
+        finally:
+            q.put(None)
+
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    lines = []
+    start_ts = time.time()
+    last_activity_ts = start_ts
+    eof = False
+    while not eof:
+        now = time.time()
+        if now - start_ts > max_timeout:
+            proc.kill()
+            proc.wait(timeout=5)
+            return 124, "\n".join(lines[-25:]), f"Command exceeded maximum timeout ({max_timeout}s)"
+        remaining_idle = idle_timeout - (now - last_activity_ts)
+        if remaining_idle <= 0:
+            proc.kill()
+            proc.wait(timeout=5)
+            return 124, "\n".join(lines[-25:]), f"Command stalled with no output for {idle_timeout}s"
+        try:
+            item = q.get(timeout=min(2.0, remaining_idle))
+        except queue.Empty:
+            if proc.poll() is not None and q.empty():
+                break
+            continue
+        if item is None:
+            eof = True
+        else:
+            last_activity_ts = time.time()
+            stripped = item.rstrip("\r\n")
+            if stripped:
+                lines.append(stripped)
+                if len(lines) > 100:
+                    lines = lines[-100:]
+                if line_cb:
+                    try:
+                        line_cb(stripped)
+                    except Exception:
+                        pass
+
+    rc = proc.wait(timeout=10)
+    if proc.stdout is not None:
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
+    out = "\n".join(lines)
+    return rc, out, ("" if rc == 0 else out)
 
 
 def get_docker_disk_summary():
@@ -2149,9 +2221,16 @@ def _deploy_new_stack(project, content, progress_cb=None):
         os.replace(tmp_path, compose_file)
         if progress_cb:
             progress_cb(1, f"Pulling images for {project}...")
-            run_cmd(["docker", "compose", "-f", compose_file, "pull"], timeout=180, cwd=stack_dir)
+            rc_pull, _, err_pull = run_cmd_streaming_idle(
+                ["docker", "compose", "-f", compose_file, "pull"],
+                idle_timeout=180,
+                max_timeout=3600,
+                cwd=stack_dir,
+            )
+            if rc_pull != 0:
+                raise RuntimeError(err_pull or "docker compose pull failed")
             progress_cb(2, f"Starting stack {project} (docker compose up -d)...")
-        rc_up, _, err_up = run_cmd(["docker", "compose", "-f", compose_file, "up", "-d"], timeout=180, cwd=stack_dir)
+        rc_up, _, err_up = run_cmd(["docker", "compose", "-f", compose_file, "up", "-d"], timeout=300, cwd=stack_dir)
         if rc_up != 0:
             raise RuntimeError(err_up or "docker compose up -d failed")
     except Exception:
@@ -2228,11 +2307,11 @@ def _execute_service_update(service_id, create_backup=False, progress_cb=None):
         base_cmd = ["docker", "compose"]
         for cfg in cfg_list:
             base_cmd.extend(["-f", cfg])
-        rc1, _, _ = run_cmd(base_cmd + ["pull", compose_service], timeout=600, cwd=compose_dir)
+        rc1, _, _ = run_cmd_streaming_idle(base_cmd + ["pull", compose_service], idle_timeout=180, max_timeout=3600, cwd=compose_dir)
         if rc1 == 0:
             if progress_cb:
                 progress_cb(2, f"Recreating & starting {service_id}...")
-            rc2, _, _ = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=180, cwd=compose_dir)
+            rc2, _, _ = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=300, cwd=compose_dir)
             compose_ok = (rc2 == 0)
 
     if not compose_ok:
@@ -2241,10 +2320,10 @@ def _execute_service_update(service_id, create_backup=False, progress_cb=None):
         if rc_wt != 0:
             if progress_cb:
                 progress_cb(1, "Pulling Watchtower updater helper...")
-            run_cmd(["docker", "pull", "containrrr/watchtower:latest"], timeout=180)
+            run_cmd_streaming_idle(["docker", "pull", "containrrr/watchtower:latest"], idle_timeout=180, max_timeout=1800)
         if progress_cb:
             progress_cb(2, f"Pulling & recreating {service_id} via Watchtower...")
-        rc, _, err = run_cmd(
+        rc, _, err = run_cmd_streaming_idle(
             [
                 "docker",
                 "run",
@@ -2256,7 +2335,8 @@ def _execute_service_update(service_id, create_backup=False, progress_cb=None):
                 "--cleanup",
                 service_id,
             ],
-            timeout=600,
+            idle_timeout=180,
+            max_timeout=3600,
         )
         if rc != 0:
             raise RuntimeError(err or "Watchtower update failed")
@@ -2439,8 +2519,66 @@ def get_docker_resources():
     return {"images": images, "volumes": volumes, "networks": networks}
 
 
+def _format_size_mb(size_bytes):
+    mb = size_bytes / (1024.0 * 1024.0)
+    if mb >= 1024.0:
+        return f"{mb / 1024.0:.2f} GB"
+    if mb >= 10.0:
+        return f"{mb:.0f} MB"
+    return f"{mb:.1f} MB"
+
+
+def _compute_container_storage(container_obj):
+    image_bytes = 0
+    rw_bytes = int(container_obj.get("SizeRw") or 0)
+    img_id = container_obj.get("Image") or ""
+    if img_id:
+        rc_img, out_img, _ = run_cmd(["docker", "image", "inspect", "-f", "{{.Size}}", img_id], timeout=3)
+        if rc_img == 0 and out_img.strip().isdigit():
+            image_bytes = int(out_img.strip())
+
+    data_bytes = 0
+    skip_dest_prefixes = ("/media", "/movies", "/tv", "/music", "/downloads", "/mnt", "/proc", "/sys", "/dev", "/var/run/docker.sock")
+    checked = 0
+    for m in (container_obj.get("Mounts") or []):
+        if m.get("Type") != "bind":
+            continue
+        src = (m.get("Source") or "").strip()
+        dst = (m.get("Destination") or "").strip().lower()
+        if not src or not os.path.exists(src):
+            continue
+        if any(dst == p or dst.startswith(p + "/") for p in skip_dest_prefixes):
+            continue
+        if checked >= 3:
+            break
+        checked += 1
+        try:
+            rc_du, out_du, _ = run_cmd(["du", "-sb", src], timeout=2)
+            if rc_du == 0 and out_du:
+                first_tok = out_du.split()[0]
+                if first_tok.isdigit():
+                    data_bytes += int(first_tok)
+        except Exception:
+            pass
+
+    parts = []
+    if image_bytes > 0:
+        parts.append(f"{_format_size_mb(image_bytes)} image")
+    if rw_bytes > 1024 * 1024:
+        parts.append(f"{_format_size_mb(rw_bytes)} layer")
+    if data_bytes > 0:
+        parts.append(f"{_format_size_mb(data_bytes)} data")
+    summary = " • ".join(parts) if parts else "Unknown"
+    return {
+        "imageSizeMb": round(image_bytes / (1024.0 * 1024.0), 1),
+        "containerRwMb": round(rw_bytes / (1024.0 * 1024.0), 1),
+        "dataSizeMb": round(data_bytes / (1024.0 * 1024.0), 1),
+        "storageSummary": summary,
+    }
+
+
 def get_container_inspect(service_id):
-    rc, out, err = run_cmd(["docker", "inspect", service_id], timeout=5)
+    rc, out, err = run_cmd(["docker", "inspect", "--size", service_id], timeout=6)
     if rc != 0 or not out:
         raise RuntimeError(err or "docker inspect failed")
     data = json.loads(out)
@@ -2475,10 +2613,16 @@ def get_container_inspect(service_id):
         masked = "••••••" if _SENSITIVE_ENV_RE.search(k) else v
         env_list.append({"key": k, "value": masked})
 
+    storage = _compute_container_storage(c)
+
     return {
         "mounts": mounts,
         "networks": networks,
         "env": env_list,
+        "storageSummary": storage["storageSummary"],
+        "imageSizeMb": storage["imageSizeMb"],
+        "containerRwMb": storage["containerRwMb"],
+        "dataSizeMb": storage["dataSizeMb"],
     }
 
 
@@ -2525,10 +2669,12 @@ class AgentHandler(BaseHTTPRequestHandler):
         logger.info("AUDIT client=%s action=%s target=%s", client_ip, action, _redact_secrets(target))
 
     def do_GET(self):
-        if not self._require_auth():
-            return
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/api/health":
+            return self._send_json(200, {"ok": True, "agentVersion": AGENT_VERSION})
+        if not self._require_auth():
+            return
 
         if path == "/api/status":
             try:

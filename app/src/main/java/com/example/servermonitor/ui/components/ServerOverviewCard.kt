@@ -63,6 +63,8 @@ fun ServerOverviewCard(
     memoryHistory: List<Float>,
     netInHistory: List<Float> = emptyList(),
     netOutHistory: List<Float> = emptyList(),
+    netInPeakHistory: List<Float> = emptyList(),
+    netOutPeakHistory: List<Float> = emptyList(),
     selectedRange: HistoryRange,
     onSelectRange: (HistoryRange) -> Unit,
     isPruning: Boolean,
@@ -235,7 +237,17 @@ fun ServerOverviewCard(
                         modifier = Modifier.weight(1f)
                     ) {
                         val rxSeries = if (netInHistory.size >= 2) netInHistory else listOf(0f, server.networkInMbps)
-                        val rxPeak = (rxSeries.maxOrNull() ?: 0f)
+                        val rxPeak = if (selectedRange == HistoryRange.LIVE) {
+                            rxSeries.maxOrNull() ?: 0f
+                        } else {
+                            netInPeakHistory.maxOrNull() ?: rxSeries.maxOrNull() ?: 0f
+                        }
+                        val rxHeadline = if (selectedRange == HistoryRange.LIVE) {
+                            String.format(Locale.US, "RX %.1f Mbps", server.networkInMbps)
+                        } else {
+                            val avg = if (netInHistory.isNotEmpty()) netInHistory.average().toFloat() else 0f
+                            String.format(Locale.US, "RX Avg %.1f Mbps", avg)
+                        }
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -243,7 +255,7 @@ fun ServerOverviewCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = String.format(Locale.US, "RX %.1f Mbps", server.networkInMbps),
+                                    text = rxHeadline,
                                     style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
@@ -252,11 +264,16 @@ fun ServerOverviewCard(
                             SparklineChart(
                                 values = rxSeries,
                                 lineColor = MaterialTheme.colorScheme.primary,
-                                maxValue = (rxPeak * 1.2f).coerceAtLeast(1f),
+                                maxValue = ((rxSeries.maxOrNull() ?: 0f) * 1.2f).coerceAtLeast(1f),
                                 showGrid = true
                             )
                             Text(
-                                text = String.format(Locale.US, "Download • Peak %.1f", rxPeak),
+                                text = String.format(
+                                    Locale.US,
+                                    "%s • Peak %.1f",
+                                    if (selectedRange == HistoryRange.LIVE) "Download" else selectedRange.label,
+                                    rxPeak
+                                ),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -269,7 +286,17 @@ fun ServerOverviewCard(
                         modifier = Modifier.weight(1f)
                     ) {
                         val txSeries = if (netOutHistory.size >= 2) netOutHistory else listOf(0f, server.networkOutMbps)
-                        val txPeak = (txSeries.maxOrNull() ?: 0f)
+                        val txPeak = if (selectedRange == HistoryRange.LIVE) {
+                            txSeries.maxOrNull() ?: 0f
+                        } else {
+                            netOutPeakHistory.maxOrNull() ?: txSeries.maxOrNull() ?: 0f
+                        }
+                        val txHeadline = if (selectedRange == HistoryRange.LIVE) {
+                            String.format(Locale.US, "TX %.1f Mbps", server.networkOutMbps)
+                        } else {
+                            val avg = if (netOutHistory.isNotEmpty()) netOutHistory.average().toFloat() else 0f
+                            String.format(Locale.US, "TX Avg %.1f Mbps", avg)
+                        }
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -277,7 +304,7 @@ fun ServerOverviewCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = String.format(Locale.US, "TX %.1f Mbps", server.networkOutMbps),
+                                    text = txHeadline,
                                     style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                                     color = StatusColors.running,
                                     fontWeight = FontWeight.Bold
@@ -286,11 +313,16 @@ fun ServerOverviewCard(
                             SparklineChart(
                                 values = txSeries,
                                 lineColor = StatusColors.running,
-                                maxValue = (txPeak * 1.2f).coerceAtLeast(1f),
+                                maxValue = ((txSeries.maxOrNull() ?: 0f) * 1.2f).coerceAtLeast(1f),
                                 showGrid = true
                             )
                             Text(
-                                text = String.format(Locale.US, "Upload • Peak %.1f", txPeak),
+                                text = String.format(
+                                    Locale.US,
+                                    "%s • Peak %.1f",
+                                    if (selectedRange == HistoryRange.LIVE) "Upload" else selectedRange.label,
+                                    txPeak
+                                ),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1

@@ -124,7 +124,7 @@ fun ServerDashboardScreen(
     val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        if (com.example.servermonitor.BuildConfig.ENABLE_SELF_UPDATE && AppUpdater.shouldAutoCheck(context)) {
+        if (com.example.servermonitor.BuildConfig.ENABLE_SELF_UPDATE) {
             AppUpdater.markChecked(context)
             AppUpdater.checkForUpdate(context).onSuccess { info ->
                 if (info.isNewer && !AppUpdater.isDismissed(context, info.latestVersion)) {
@@ -748,6 +748,8 @@ fun ServerDashboardScreen(
                                     memoryHistory = uiState.displayedMemoryHistory,
                                     netInHistory = uiState.displayedNetInHistory,
                                     netOutHistory = uiState.displayedNetOutHistory,
+                                    netInPeakHistory = uiState.displayedNetInPeakHistory,
+                                    netOutPeakHistory = uiState.displayedNetOutPeakHistory,
                                     selectedRange = uiState.selectedHistoryRange,
                                     onSelectRange = viewModel::selectHistoryRange,
                                     isPruning = uiState.isPruning,
@@ -1771,7 +1773,6 @@ fun ServerDashboardScreen(
         AlertDialog(
             onDismissRequest = {
                 if (!isDownloadingAppUpdate) {
-                    AppUpdater.dismissVersion(context, rel.latestVersion)
                     pendingAppUpdate = null
                 }
             },
@@ -1785,6 +1786,20 @@ fun ServerDashboardScreen(
                         text = rel.releaseNotes.ifBlank { "A new version of Server Monitor is ready to install." },
                         style = MaterialTheme.typography.bodySmall
                     )
+                    TextButton(
+                        enabled = !isDownloadingAppUpdate,
+                        onClick = {
+                            AppUpdater.dismissVersion(context, rel.latestVersion)
+                            pendingAppUpdate = null
+                        },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(
+                            text = "Skip v${rel.latestVersion}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -1806,7 +1821,6 @@ fun ServerDashboardScreen(
                 TextButton(
                     enabled = !isDownloadingAppUpdate,
                     onClick = {
-                        AppUpdater.dismissVersion(context, rel.latestVersion)
                         pendingAppUpdate = null
                     }
                 ) {

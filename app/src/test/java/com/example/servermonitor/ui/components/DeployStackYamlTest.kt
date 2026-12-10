@@ -96,4 +96,10 @@ class DeployStackYamlTest {
         assertEquals("v2026.05.0", formatVersionLabel("v2026.05.0"))
         assertEquals("edge", formatVersionLabel("edge"))
     }
+
+    @Test
+    fun stripAnsiCodes_removesTerminalEscapeSequences() {
+        val raw = "\u001B[36m2026-12-10T22:56:40Z\u001B[0m [\u001B[32mINFO\u001B[0m] Ready"
+        assertEquals("2026-12-10T22:56:40Z [INFO] Ready", stripAnsiCodes(raw))
+    }
 }

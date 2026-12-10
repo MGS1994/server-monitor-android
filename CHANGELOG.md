@@ -2,6 +2,16 @@
 
 All notable changes to **Server Monitor** are documented here.
 
+## [3.1.1] - 2026-12-10
+### Fixed & Added
+- **Connection Diagnostics & Health Probe Fix**: Added `GET /api/health` to `server_agent.py` and `/api/status` fallback in `HttpServerRepository` so **Test Connection & Latency** and probe-before-flip fallback work seamlessly on both `v3.1.0` and `v3.1.1+` agents.
+- **Automated CI Signature Check**: Added CI verification of `server_agent.py.sig` against `server_agent.py` so self-updates are always validly signed.
+- **Accurate `1h` / `24h` / `7d` Network History (`Avg + Peak`)**: Displays historical `RX Avg` / `TX Avg` in the Network card header and true `Peak` from `netInPeak` / `netOutPeak`, keeping 2-second Live samples separate from server-aggregated history.
+- **WorkManager Background Job Notifications & Recovery**: Schedules `JobWatcherWorker` when Update / Deploy / Remove / Cleanup starts so notifications fire even when minimized or swiped closed, plus `GET /api/jobs/latest` recovery on reopen.
+- **Dynamic Inactivity-Based `docker pull` Timeout**: Replaced fixed `180s` timeouts on `docker compose pull` and Watchtower with a streaming inactivity timeout that resets on every progress line, preventing mid-download timeouts on multi-GB images.
+- **Per-Service Storage Breakdown & Clean Logs**: Shows image, writable layer, and `/config` data size under `Network I/O` in Service Detail, and strips raw ANSI color codes from `Recent Logs` and `Full Logs`.
+- **Fresh-Launch App Update Pop-Up**: Automatically checks GitHub Releases on every fresh app launch (with **Later** and **Skip** options) so newly published APKs surface immediately.
+
 ## [3.1.0] - 2026-12-10
 ### Added & Improved
 - **Reliable Container Updates (CasaOS, Compose & Standalone)**: Smart `/config` backup exclusions (`cache`, `transcodes`, `*.log`), root-owned Docker tar fallback, `600s` pull/update timeouts, Watchtower pre-pull, full async job error logging, and `GET /api/jobs/latest` recovery.
