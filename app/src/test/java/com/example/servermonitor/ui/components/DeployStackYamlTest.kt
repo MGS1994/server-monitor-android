@@ -82,7 +82,7 @@ class DeployStackYamlTest {
         assertTrue(yaml.contains("image: louislam/uptime-kuma:2"))
         assertTrue(yaml.contains("\"3001:3001\""))
         assertTrue(yaml.contains("./data:/app/data"))
-        assertTrue(yaml.contains("TZ: \"UTC\""))
+        assertTrue(yaml.contains("\"TZ=UTC\""))
         assertTrue(yaml.contains("restart: unless-stopped"))
     }
 
