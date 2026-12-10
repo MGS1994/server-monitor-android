@@ -1,0 +1,8 @@
+- Reliable Container Updates: Smart /config backup exclusions, Docker root-owned tar fallback, 600s timeouts, and job recovery.
+- SSE Minimize Crash Fix & Background Job Notifications.
+- Frosted Snackbars, Clean Version Labels, and Probe-Before-Flip LAN/Tailscale fallback.
+- 1-Tap Connection & Latency Diagnostics in Server Settings.
+- Multi-Server Summary Grid ("All Servers Grid").
+- Agent Push Webhooks (ntfy, Gotify, Discord) + Test Alert button.
+- Compose .env Editor & "From docker run" YAML Converter.
+- Android Quick Settings Tile for instant server status.

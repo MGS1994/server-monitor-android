@@ -261,6 +261,29 @@ data class ComposeFileInfo(
 )
 
 @Immutable
+data class ComposeEnvInfo(
+    val project: String,
+    val path: String,
+    val content: String,
+    val writable: Boolean,
+    val exists: Boolean
+)
+
+@Immutable
+data class ConnectionTestResult(
+    val primaryUrl: String,
+    val primaryReachable: Boolean,
+    val primaryLatencyMs: Long? = null,
+    val primaryError: String? = null,
+    val fallbackUrl: String = "",
+    val fallbackReachable: Boolean = false,
+    val fallbackLatencyMs: Long? = null,
+    val fallbackError: String? = null,
+    val authValid: Boolean = false,
+    val agentVersion: String? = null
+)
+
+@Immutable
 data class AgentJobProgress(
     val id: String,
     val kind: String,

@@ -392,6 +392,78 @@ class SecurityRegressionTests(unittest.TestCase):
         with mock.patch.object(server_agent, "run_cmd", return_value=(0, fake_inspect, "")):
             self.assertEqual(server_agent._find_config_mount("nginx"), "/DATA/AppData/nginx/html")
 
+    def test_compose_env_file_read_and_save(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            compose_path = os.path.join(tmpdir, "compose.yaml")
+            with open(compose_path, "w", encoding="utf-8") as f:
+                f.write("services:\n  app:\n    image: nginx:alpine\n")
+            with mock.patch.object(server_agent, "_resolve_compose_file", return_value=(compose_path, tmpdir, "compose.yaml")):
+                initial = server_agent._get_compose_env_file("nginx")
+                self.assertFalse(initial["exists"])
+                self.assertTrue(initial["writable"])
+                self.assertEqual(initial["content"], "")
+
+                msg = server_agent._save_compose_env_file("nginx", "PORT=8080\nTZ=UTC\n")
+                self.assertIn("Saved .env", msg)
+
+                updated = server_agent._get_compose_env_file("nginx")
+                self.assertTrue(updated["exists"])
+                self.assertIn("PORT=8080", updated["content"])
+
+                # Updating again creates .env.bak
+                server_agent._save_compose_env_file("nginx", "PORT=9090\n")
+                self.assertTrue(os.path.isfile(os.path.join(tmpdir, ".env.bak")))
+
+    def test_latest_job_and_webhook_payload_formatting(self):
+        with server_agent._JOBS_LOCK:
+            server_agent._JOBS["job_test_1"] = {
+                "jobId": "job_test_1",
+                "type": "service_update",
+                "target": "jellyfin",
+                "status": "succeeded",
+                "progress": 100,
+                "step": "Complete",
+                "detail": "Updated",
+                "logs": [],
+            }
+            server_agent._JOBS_ORDER.append("job_test_1")
+        try:
+            latest = server_agent._get_latest_job()
+            self.assertIsNotNone(latest)
+            self.assertEqual(latest["jobId"], "job_test_1")
+            self.assertEqual(latest["target"], "jellyfin")
+        finally:
+            with server_agent._JOBS_LOCK:
+                server_agent._JOBS.pop("job_test_1", None)
+                if "job_test_1" in server_agent._JOBS_ORDER:
+                    server_agent._JOBS_ORDER.remove("job_test_1")
+
+        captured = {}
+
+        class _FakeResp:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=8):
+            captured["url"] = req.full_url
+            captured["data"] = req.data.decode("utf-8")
+            captured["headers"] = dict(req.header_items())
+            return _FakeResp()
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            status = server_agent.send_push_webhook(
+                "Disk Alert",
+                "Root at 95%",
+                priority="high",
+                webhook_url="https://discord.com/api/webhooks/123/abc",
+            )
+        self.assertEqual(status, 200)
+        self.assertIn("Disk Alert", captured["data"])
+        self.assertIn("Root at 95%", captured["data"])
+
 
 if __name__ == "__main__":
     unittest.main()

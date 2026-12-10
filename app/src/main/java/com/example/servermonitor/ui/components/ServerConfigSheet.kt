@@ -57,7 +57,12 @@ fun ServerConfigSheet(
     onDismiss: () -> Unit,
     onSave: (ServerConfig) -> Unit,
     onRotateToken: (() -> Unit)? = null,
-    isRotatingToken: Boolean = false
+    isRotatingToken: Boolean = false,
+    onTestConnection: (() -> Unit)? = null,
+    isTestingConnection: Boolean = false,
+    connectionTestResult: com.example.servermonitor.data.model.ConnectionTestResult? = null,
+    onTestWebhook: ((String?, String?) -> Unit)? = null,
+    isTestingWebhook: Boolean = false
 ) {
     var baseUrl by remember(currentConfig) { mutableStateOf(currentConfig.baseUrl) }
     var fallbackUrl by remember(currentConfig) { mutableStateOf(currentConfig.fallbackUrl) }
@@ -557,6 +562,88 @@ fun ServerConfigSheet(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Connect")
+                }
+            }
+
+            if (connectionMode == com.example.servermonitor.data.repository.ConnectionMode.AGENT && onTestConnection != null && !useDemoMode) {
+                OutlinedButton(
+                    onClick = onTestConnection,
+                    enabled = !isTestingConnection && urlValid,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isTestingConnection) "Testing Connection..." else "Test Connection & Latency")
+                }
+                connectionTestResult?.let { res ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val primaryLine = if (res.primaryReachable) {
+                                "✓ Primary: ${res.primaryLatencyMs ?: 0}ms"
+                            } else {
+                                "✕ Primary: ${res.primaryError ?: "Unreachable"}"
+                            }
+                            Text(
+                                text = primaryLine,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (res.primaryReachable) com.example.servermonitor.ui.theme.StatusColors.running
+                                else com.example.servermonitor.ui.theme.StatusColors.stopped
+                            )
+                            if (res.fallbackUrl.isNotBlank()) {
+                                val fbLine = if (res.fallbackReachable) {
+                                    "✓ Fallback: ${res.fallbackLatencyMs ?: 0}ms"
+                                } else {
+                                    "• Fallback: ${res.fallbackError ?: "Off / Unreachable"}"
+                                }
+                                Text(
+                                    text = fbLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "Auth: ${if (res.authValid) "Valid" else "Failed / Unauthorized"} • Agent: v${res.agentVersion ?: "?"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (connectionMode == com.example.servermonitor.data.repository.ConnectionMode.AGENT && onTestWebhook != null && !useDemoMode) {
+                var webhookTestUrl by remember { mutableStateOf("") }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = "Agent Push Webhooks (ntfy / Gotify / Discord)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Set WEBHOOK_URL in /etc/server-monitor/agent.env for automatic CPU/RAM/Disk/OOM/SMART alerts, or test a webhook URL below:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = webhookTestUrl,
+                    onValueChange = { webhookTestUrl = it },
+                    label = { Text("Webhook URL (optional if set in agent.env)") },
+                    placeholder = { Text("https://ntfy.sh/my-homelab") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = { onTestWebhook(webhookTestUrl.ifBlank { null }, null) },
+                    enabled = !isTestingWebhook,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isTestingWebhook) "Sending..." else "Send Test Webhook")
                 }
             }
 

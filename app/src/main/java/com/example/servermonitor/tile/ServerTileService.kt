@@ -1,0 +1,91 @@
+package com.example.servermonitor.tile
+
+import android.content.Intent
+import android.os.Build
+import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
+import com.example.servermonitor.MainActivity
+import com.example.servermonitor.data.repository.ConnectionMode
+import com.example.servermonitor.data.repository.HttpServerRepository
+import com.example.servermonitor.data.repository.ServerConfigStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class ServerTileService : TileService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onStartListening() {
+        super.onStartListening()
+        val tile = qsTile ?: return
+        val cfg = ServerConfigStore(applicationContext).load()
+        if (cfg.useDemoMode) {
+            tile.state = Tile.STATE_ACTIVE
+            tile.label = "Server Monitor"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                tile.subtitle = "Demo Mode"
+            }
+            tile.updateTile()
+            return
+        }
+        if (cfg.connectionMode != ConnectionMode.AGENT || cfg.normalizedBaseUrl.isBlank()) {
+            tile.state = Tile.STATE_INACTIVE
+            tile.label = "Server Monitor"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                tile.subtitle = if (cfg.connectionMode == ConnectionMode.SSH) "SSH Mode" else "Not configured"
+            }
+            tile.updateTile()
+            return
+        }
+
+        scope.launch {
+            val repo = HttpServerRepository(
+                baseUrl = cfg.normalizedBaseUrl,
+                fallbackBaseUrl = cfg.normalizedFallbackUrl,
+                authToken = cfg.authToken,
+                context = applicationContext
+            )
+            val snap = repo.fetchSnapshot().getOrNull()
+            tile.label = snap?.server?.name ?: "Server Monitor"
+            if (snap != null) {
+                val running = snap.services.count { it.status == com.example.servermonitor.data.model.ServiceStatus.RUNNING }
+                tile.state = Tile.STATE_ACTIVE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.subtitle = "CPU ${snap.server.cpuUsagePercent.toInt()}% • $running/${snap.services.size} up"
+                }
+            } else {
+                tile.state = Tile.STATE_INACTIVE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.subtitle = "Offline"
+                }
+            }
+            tile.updateTile()
+        }
+    }
+
+    override fun onClick() {
+        super.onClick()
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val pi = android.app.PendingIntent.getActivity(
+                this,
+                0,
+                intent,
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            startActivityAndCollapse(pi)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(intent)
+        }
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+}

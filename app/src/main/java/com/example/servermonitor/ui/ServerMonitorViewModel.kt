@@ -123,7 +123,15 @@ data class ServerMonitorUiState(
     val usedHostPorts: Set<Int> = emptySet(),
     val activeOperationJob: com.example.servermonitor.data.model.AgentJobProgress? = null,
     val lastFailedOperationCreateBackup: Boolean = false,
-    val lastFailedDeployYaml: String? = null
+    val lastFailedDeployYaml: String? = null,
+    val composeEnvInfo: com.example.servermonitor.data.model.ComposeEnvInfo? = null,
+    val isSavingComposeEnv: Boolean = false,
+    val isTestingConnection: Boolean = false,
+    val connectionTestResult: com.example.servermonitor.data.model.ConnectionTestResult? = null,
+    val isTestingWebhook: Boolean = false,
+    val showMultiServerGrid: Boolean = false,
+    val multiServerSummaries: Map<String, com.example.servermonitor.ui.components.MultiServerSummary> = emptyMap(),
+    val isLoadingMultiServer: Boolean = false
 ) {
     val selectedService: ServiceInfo?
         get() = selectedServiceId?.let { id -> services.find { it.id == id } }
@@ -266,16 +274,67 @@ class ServerMonitorViewModel(
         }
     }
 
+    private var isAppForeground: Boolean = true
+
     fun setForegroundActive(active: Boolean) {
+        isAppForeground = active
         if (active) {
             if (streamJob == null || streamJob?.isActive != true) {
                 refresh()
                 startRealtimeUpdates()
             }
+            val runningJob = _uiState.value.activeOperationJob?.takeIf { it.status == "running" }
+            if (runningJob != null) {
+                viewModelScope.launch {
+                    repository.fetchJobStatus(runningJob.id).onSuccess { latest ->
+                        _uiState.update { it.copy(activeOperationJob = latest) }
+                        if (latest.status == "done") {
+                            if (latest.kind == "update") {
+                                _uiState.update { it.copy(busyServiceIds = it.busyServiceIds - latest.target) }
+                            }
+                            refresh()
+                            if (latest.kind == "cleanup") refreshDockerResources()
+                        } else if (latest.status == "failed" && latest.kind == "update") {
+                            _uiState.update { it.copy(busyServiceIds = it.busyServiceIds - latest.target) }
+                        }
+                    }
+                }
+            }
         } else {
             streamJob?.cancel()
             streamJob = null
         }
+    }
+
+    private suspend fun streamAndTrackJob(
+        jobId: String,
+        onDone: () -> Unit = {},
+        onFailed: () -> Unit = {}
+    ) {
+        repository.streamJobProgress(jobId)
+            .catch { /* SSE dropped when minimized/backgrounded; recovered via fetchJobStatus on resume */ }
+            .collect { progress ->
+                _uiState.update { it.copy(activeOperationJob = progress) }
+                if (progress.status == "done") {
+                    onDone()
+                    if (!isAppForeground) {
+                        alertNotifier?.notify(
+                            "job_${progress.id}",
+                            "✓ ${progress.target} complete",
+                            progress.message ?: progress.detail.ifBlank { "Operation finished successfully" }
+                        )
+                    }
+                } else if (progress.status == "failed") {
+                    onFailed()
+                    if (!isAppForeground) {
+                        alertNotifier?.notify(
+                            "job_${progress.id}",
+                            "✕ ${progress.target} failed",
+                            progress.error ?: progress.detail.ifBlank { "Operation failed" }
+                        )
+                    }
+                }
+            }
     }
 
     fun startRealtimeUpdates() {
@@ -690,15 +749,16 @@ class ServerMonitorViewModel(
                         )
                     )
                 }
-                repository.streamJobProgress(jobId).collect { progress ->
-                    _uiState.update { it.copy(activeOperationJob = progress) }
-                    if (progress.status == "done") {
+                streamAndTrackJob(
+                    jobId = jobId,
+                    onDone = {
                         _uiState.update { it.copy(busyServiceIds = it.busyServiceIds - serviceId) }
                         refresh()
-                    } else if (progress.status == "failed") {
+                    },
+                    onFailed = {
                         _uiState.update { it.copy(busyServiceIds = it.busyServiceIds - serviceId) }
                     }
-                }
+                )
             } else {
                 // Fallback for older agents / SSH mode
                 performServiceAction(
@@ -921,12 +981,10 @@ class ServerMonitorViewModel(
                         )
                     )
                 }
-                repository.streamJobProgress(jobId).collect { progress ->
-                    _uiState.update { it.copy(activeOperationJob = progress) }
-                    if (progress.status == "done") {
-                        refresh()
-                    }
-                }
+                streamAndTrackJob(
+                    jobId = jobId,
+                    onDone = { refresh() }
+                )
             } else {
                 repository.removeService(serviceId)
                     .onSuccess { msg ->
@@ -1267,13 +1325,13 @@ class ServerMonitorViewModel(
                         )
                     )
                 }
-                repository.streamJobProgress(jobId).collect { progress ->
-                    _uiState.update { it.copy(activeOperationJob = progress) }
-                    if (progress.status == "done") {
+                streamAndTrackJob(
+                    jobId = jobId,
+                    onDone = {
                         refresh()
                         refreshDockerResources()
                     }
-                }
+                )
             } else {
                 repository.executeDiskCleanup(itemIds)
                     .onSuccess { msg ->
@@ -1420,6 +1478,7 @@ class ServerMonitorViewModel(
             it.copy(
                 composeEditorProject = project,
                 composeEditorInfo = null,
+                composeEnvInfo = null,
                 isLoadingCompose = true
             )
         }
@@ -1436,6 +1495,125 @@ class ServerMonitorViewModel(
                         )
                     }
                 }
+            repository.fetchComposeEnvFile(project)
+                .onSuccess { env ->
+                    _uiState.update { it.copy(composeEnvInfo = env) }
+                }
+        }
+    }
+
+    fun saveComposeEnvFile(content: String) {
+        val project = _uiState.value.composeEditorProject ?: return
+        if (_uiState.value.isSavingComposeEnv) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingComposeEnv = true) }
+            repository.saveComposeEnvFile(project, content)
+                .onSuccess { msg ->
+                    _uiState.update {
+                        it.copy(
+                            isSavingComposeEnv = false,
+                            composeEnvInfo = it.composeEnvInfo?.copy(content = content, exists = true),
+                            snackbarMessage = msg
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSavingComposeEnv = false,
+                            snackbarMessage = err.message ?: "Failed to save .env"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun testConnectionDiagnostics() {
+        if (_uiState.value.isTestingConnection) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingConnection = true) }
+            repository.testConnectionDiagnostics()
+                .onSuccess { res ->
+                    _uiState.update { it.copy(isTestingConnection = false, connectionTestResult = res) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isTestingConnection = false,
+                            snackbarMessage = err.message ?: "Connection test failed"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun testWebhook(url: String?, type: String?) {
+        if (_uiState.value.isTestingWebhook) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingWebhook = true) }
+            repository.testWebhook(url, type)
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(isTestingWebhook = false, snackbarMessage = msg) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isTestingWebhook = false,
+                            snackbarMessage = err.message ?: "Webhook test failed"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun openMultiServerGrid() {
+        _uiState.update { it.copy(showMultiServerGrid = true) }
+        refreshMultiServerGrid()
+    }
+
+    fun dismissMultiServerGrid() {
+        _uiState.update { it.copy(showMultiServerGrid = false) }
+    }
+
+    fun refreshMultiServerGrid() {
+        val profiles = _uiState.value.serverConfig.profiles
+        if (profiles.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMultiServer = true) }
+            val results = mutableMapOf<String, com.example.servermonitor.ui.components.MultiServerSummary>()
+            profiles.forEach { prof ->
+                val cfg = _uiState.value.serverConfig.copy(
+                    useDemoMode = false,
+                    connectionMode = com.example.servermonitor.data.repository.ConnectionMode.AGENT,
+                    baseUrl = prof.baseUrl,
+                    fallbackUrl = prof.fallbackUrl,
+                    authToken = prof.authToken
+                )
+                val repo = repositoryFactory(cfg)
+                val snapRes = repo.fetchSnapshot()
+                results[prof.id] = snapRes.fold(
+                    onSuccess = { snap ->
+                        val running = snap.services.count { it.status == ServiceStatus.RUNNING }
+                        com.example.servermonitor.ui.components.MultiServerSummary(
+                            profileId = prof.id,
+                            online = true,
+                            cpuPercent = snap.server.cpuUsagePercent,
+                            memoryPercent = snap.server.memoryUsageFraction * 100f,
+                            diskPercent = snap.server.diskUsageFraction * 100f,
+                            runningContainers = running,
+                            totalContainers = snap.services.size
+                        )
+                    },
+                    onFailure = { err ->
+                        com.example.servermonitor.ui.components.MultiServerSummary(
+                            profileId = prof.id,
+                            online = false,
+                            error = err.message ?: "Unreachable"
+                        )
+                    }
+                )
+            }
+            _uiState.update { it.copy(isLoadingMultiServer = false, multiServerSummaries = results) }
         }
     }
 
@@ -1540,12 +1718,10 @@ class ServerMonitorViewModel(
                         )
                     )
                 }
-                repository.streamJobProgress(jobId).collect { progress ->
-                    _uiState.update { it.copy(activeOperationJob = progress) }
-                    if (progress.status == "done") {
-                        refresh()
-                    }
-                }
+                streamAndTrackJob(
+                    jobId = jobId,
+                    onDone = { refresh() }
+                )
             } else {
                 val err = startRes.exceptionOrNull()
                 val msg = err?.message ?: ""

@@ -74,6 +74,18 @@ interface ServerRepository {
         Result.failure(UnsupportedOperationException("Live cleanup progress requires Server Agent mode"))
     fun streamJobProgress(jobId: String): Flow<com.example.servermonitor.data.model.AgentJobProgress> =
         kotlinx.coroutines.flow.emptyFlow()
+    suspend fun fetchJobStatus(jobId: String): Result<com.example.servermonitor.data.model.AgentJobProgress> =
+        Result.failure(UnsupportedOperationException("Not supported"))
+    suspend fun fetchLatestJob(): Result<com.example.servermonitor.data.model.AgentJobProgress?> =
+        Result.success(null)
+    suspend fun fetchComposeEnvFile(project: String): Result<com.example.servermonitor.data.model.ComposeEnvInfo> =
+        Result.failure(UnsupportedOperationException(".env editor requires Server Agent mode"))
+    suspend fun saveComposeEnvFile(project: String, content: String): Result<String> =
+        Result.failure(UnsupportedOperationException(".env editor requires Server Agent mode"))
+    suspend fun testWebhook(url: String? = null, type: String? = null): Result<String> =
+        Result.failure(UnsupportedOperationException("Webhooks require Server Agent mode"))
+    suspend fun testConnectionDiagnostics(): Result<com.example.servermonitor.data.model.ConnectionTestResult> =
+        Result.failure(UnsupportedOperationException("Connection diagnostics require Server Agent mode"))
     suspend fun fetchUsedHostPorts(): Result<List<Int>> =
         Result.success(emptyList())
     suspend fun fetchSmartDrives(): Result<List<com.example.servermonitor.data.model.SmartDriveInfo>> =

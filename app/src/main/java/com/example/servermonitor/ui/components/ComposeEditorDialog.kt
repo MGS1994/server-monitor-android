@@ -40,16 +40,23 @@ import com.example.servermonitor.data.model.ComposeFileInfo
 fun ComposeEditorDialog(
     project: String,
     composeInfo: ComposeFileInfo?,
+    envInfo: com.example.servermonitor.data.model.ComposeEnvInfo? = null,
     isLoading: Boolean,
     isSaving: Boolean,
+    isSavingEnv: Boolean = false,
     readOnly: Boolean,
     onSave: (String, Boolean) -> Unit,
+    onSaveEnv: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    var activeFileTab by remember { mutableStateOf(0) } // 0 = compose.yaml, 1 = .env
     var editedContent by remember(composeInfo?.content) { mutableStateOf(composeInfo?.content ?: "") }
+    var editedEnvContent by remember(envInfo?.content) { mutableStateOf(envInfo?.content ?: "") }
     var pendingApply by remember { mutableStateOf<Boolean?>(null) }
     val canEdit = composeInfo?.writable == true && !readOnly
+    val canEditEnv = envInfo?.writable == true && !readOnly
     val hasChanges = composeInfo != null && editedContent != composeInfo.content
+    val hasEnvChanges = envInfo != null && editedEnvContent != envInfo.content
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -87,7 +94,67 @@ fun ComposeEditorDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                when {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.FilterChip(
+                        selected = activeFileTab == 0,
+                        onClick = { activeFileTab = 0 },
+                        label = { Text("compose.yaml") }
+                    )
+                    androidx.compose.material3.FilterChip(
+                        selected = activeFileTab == 1,
+                        onClick = { activeFileTab = 1 },
+                        label = { Text(".env") }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (activeFileTab == 1) {
+                    if (isLoading && envInfo == null) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    } else if (envInfo == null) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(".env editor requires Server Agent v3.1+.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        if (!canEditEnv) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (readOnly) "Read-Only mode: viewing only" else ".env is read-only for agent user",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                        OutlinedTextField(
+                            value = editedEnvContent,
+                            onValueChange = { if (canEditEnv) editedEnvContent = it },
+                            readOnly = !canEditEnv,
+                            placeholder = { Text("KEY=value") },
+                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                        if (canEditEnv) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = { onSaveEnv(editedEnvContent) },
+                                enabled = hasEnvChanges && !isSavingEnv,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (isSavingEnv) "Saving .env..." else "Save .env")
+                            }
+                        }
+                    }
+                } else when {
                     isLoading -> {
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()

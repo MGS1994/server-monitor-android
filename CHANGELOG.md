@@ -2,6 +2,17 @@
 
 All notable changes to **Server Monitor** are documented here.
 
+## [3.1.0] - 2026-12-10
+### Added & Improved
+- **Reliable Container Updates (CasaOS, Compose & Standalone)**: Smart `/config` backup exclusions (`cache`, `transcodes`, `*.log`), root-owned Docker tar fallback, `600s` pull/update timeouts, Watchtower pre-pull, full async job error logging, and `GET /api/jobs/latest` recovery.
+- **SSE Minimize Crash Fix & Background Notifications**: Wrapped `streamJobProgress` cleanly with `.catch` and foreground `GET /api/jobs/<id>` recovery, plus local Android notifications when an update/deploy finishes while the app is minimized.
+- **Frosted Snackbar Styling, Clean Version Labels & Probe-Before-Flip**: Styled `SnackbarHost` to match the frosted glass UI, formatted non-numeric tags cleanly (`New image`, `latest` instead of `vnew-image`/`vlatest`), and probed `/api/health` before flipping `activeBaseUrl`.
+- **1-Tap Connection & Latency Diagnostics**: Test LAN vs. Tailscale reachability, latency (ms), Bearer token validity, and Agent version directly from Server Settings.
+- **Multi-Server Summary Grid**: Added an **All Servers Grid** view to monitor CPU, RAM, disk, and online status across all saved server profiles at a glance.
+- **Agent Push Webhooks (`ntfy` / Gotify / Discord)**: Added configurable webhook alerts in `server_agent.py` for container crashes, disk full, and S.M.A.R.T. wear/temp spikes, plus a **Send Test Alert** button in Settings.
+- **`.env` Editor & `docker run` → Compose Converter**: Edit `.env` alongside `compose.yaml` (`GET/POST /api/stacks/<project>/env` with `.env.bak` backup) and convert pasted `docker run` commands directly into `compose.yaml` in `+ Stack`.
+- **Android Quick Settings Tile**: Added a Quick Settings tile (`ServerTileService`) for instant server status & 1-tap launch.
+
 ## [3.0.1] - 2026-12-09
 ### Fixed & Improved
 - **Animated Disk Cleanup Progress & Summary**: Streams cleanup progress into `OperationProgressCard` showing what was cleaned and space freed (no raw `sha256` hash dump).

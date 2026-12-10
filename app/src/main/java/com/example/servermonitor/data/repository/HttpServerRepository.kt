@@ -199,9 +199,13 @@ class HttpServerRepository(
                 val alt = if (targetBase == baseUrl && fallbackBaseUrl.isNotBlank()) fallbackBaseUrl
                 else if (targetBase == fallbackBaseUrl && baseUrl.isNotBlank()) baseUrl
                 else ""
-                if (alt.isNotBlank()) {
+                if (alt.isNotBlank() && probeHealth(alt)) {
                     activeBaseUrl = alt
-                    // Switch silently to fallback/primary without flashing transient snackbar
+                    close()
+                    return
+                }
+                if (probeHealth(targetBase)) {
+                    // Primary is still alive (transient SSE drop); reconnect silently
                     close()
                     return
                 }
@@ -663,6 +667,146 @@ class HttpServerRepository(
         awaitClose { es.cancel() }
     }
 
+    override suspend fun fetchJobStatus(jobId: String): Result<com.example.servermonitor.data.model.AgentJobProgress> = withContext(Dispatchers.IO) {
+        runCatching {
+            val obj = requestJson("GET", "$baseUrl/api/jobs/$jobId", readTimeoutSec = 10)
+            parseJobProgress(obj, jobId)
+        }
+    }
+
+    override suspend fun fetchLatestJob(): Result<com.example.servermonitor.data.model.AgentJobProgress?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = requestJson("GET", "$baseUrl/api/jobs/latest", readTimeoutSec = 10)
+            val obj = json.optJSONObject("job") ?: return@runCatching null
+            parseJobProgress(obj, obj.optString("id", ""))
+        }
+    }
+
+    override suspend fun fetchComposeEnvFile(project: String): Result<com.example.servermonitor.data.model.ComposeEnvInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(project, "UTF-8")
+            val json = requestJson("GET", "$baseUrl/api/stacks/$encoded/env")
+            com.example.servermonitor.data.model.ComposeEnvInfo(
+                project = json.optString("project", project),
+                path = json.optString("path", ""),
+                content = json.optString("content", ""),
+                writable = json.optBoolean("writable", false),
+                exists = json.optBoolean("exists", false)
+            )
+        }
+    }
+
+    override suspend fun saveComposeEnvFile(project: String, content: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(project, "UTF-8")
+            val body = JSONObject().put("content", content)
+            val json = requestJson("POST", "$baseUrl/api/stacks/$encoded/env", jsonBody = body.toString())
+            json.optString("message", "Saved .env")
+        }
+    }
+
+    override suspend fun testWebhook(url: String?, type: String?): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                if (!url.isNullOrBlank()) put("url", url.trim())
+                if (!type.isNullOrBlank()) put("type", type.trim())
+            }
+            val json = requestJson("POST", "$baseUrl/api/webhooks/test", readTimeoutSec = 15, jsonBody = body.toString())
+            json.optString("message", "Webhook sent")
+        }
+    }
+
+    override suspend fun testConnectionDiagnostics(): Result<com.example.servermonitor.data.model.ConnectionTestResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            var pOk = false
+            var pMs: Long? = null
+            var pErr: String? = null
+            var authOk = false
+            var agentVer: String? = null
+            val t0 = System.currentTimeMillis()
+            try {
+                val health = executeJsonRequest("GET", "$baseUrl/api/health", 5L, "{}")
+                pOk = true
+                pMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                agentVer = health.optString("agentVersion", "").takeIf { it.isNotBlank() }
+                try {
+                    val st = executeJsonRequest("GET", "$baseUrl/api/status", 5L, "{}")
+                    authOk = true
+                    if (agentVer == null) {
+                        agentVer = st.optJSONObject("server")?.optString("agentVersion", "")?.takeIf { it.isNotBlank() }
+                    }
+                } catch (e: HttpStatusException) {
+                    pErr = if (e.code == 401 || e.code == 403) "Invalid Bearer Token (HTTP ${e.code})" else e.message
+                }
+            } catch (e: Exception) {
+                pErr = e.message ?: "Unreachable"
+            }
+
+            var fOk = false
+            var fMs: Long? = null
+            var fErr: String? = null
+            if (fallbackBaseUrl.isNotBlank()) {
+                val tf = System.currentTimeMillis()
+                try {
+                    executeJsonRequest("GET", "$fallbackBaseUrl/api/health", 4L, "{}")
+                    fOk = true
+                    fMs = (System.currentTimeMillis() - tf).coerceAtLeast(1L)
+                    if (!authOk) {
+                        runCatching { executeJsonRequest("GET", "$fallbackBaseUrl/api/status", 4L, "{}") }
+                            .onSuccess { authOk = true }
+                    }
+                } catch (e: Exception) {
+                    fErr = e.message ?: "Unreachable"
+                }
+            }
+
+            com.example.servermonitor.data.model.ConnectionTestResult(
+                primaryUrl = baseUrl,
+                primaryReachable = pOk,
+                primaryLatencyMs = pMs,
+                primaryError = pErr,
+                fallbackUrl = fallbackBaseUrl,
+                fallbackReachable = fOk,
+                fallbackLatencyMs = fMs,
+                fallbackError = fErr,
+                authValid = authOk,
+                agentVersion = agentVer
+            )
+        }
+    }
+
+    private fun parseJobProgress(obj: JSONObject, fallbackId: String): com.example.servermonitor.data.model.AgentJobProgress {
+        val stepsArr = obj.optJSONArray("steps") ?: JSONArray()
+        val stepsList = buildList {
+            for (i in 0 until stepsArr.length()) add(stepsArr.optString(i))
+        }
+        return com.example.servermonitor.data.model.AgentJobProgress(
+            id = obj.optString("id", fallbackId),
+            kind = obj.optString("kind", ""),
+            target = obj.optString("target", ""),
+            status = obj.optString("status", "running"),
+            step = obj.optInt("step", 0),
+            steps = stepsList,
+            detail = obj.optString("detail", ""),
+            error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" },
+            message = obj.optString("message", "").takeIf { it.isNotBlank() && it != "null" }
+        )
+    }
+
+    private fun probeHealth(targetBase: String): Boolean {
+        if (targetBase.isBlank()) return false
+        return try {
+            val probeClient = client.newBuilder()
+                .connectTimeout(1200, TimeUnit.MILLISECONDS)
+                .readTimeout(1500, TimeUnit.MILLISECONDS)
+                .build()
+            val req = Request.Builder().url("$targetBase/api/health").get().build()
+            probeClient.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override suspend fun fetchUsedHostPorts(): Result<List<Int>> = withContext(Dispatchers.IO) {
         runCatching {
             val json = requestJson("GET", "$baseUrl/api/ports/used", readTimeoutSec = 10)
@@ -876,9 +1020,14 @@ class HttpServerRepository(
             }
             if (altBase.isNotBlank() && resolvedUrl.startsWith(activeBaseUrl)) {
                 val altUrl = altBase + resolvedUrl.removePrefix(activeBaseUrl)
-                val result = executeJsonRequest(method, altUrl, readTimeoutSec, jsonBody)
-                activeBaseUrl = altBase
-                result
+                try {
+                    val result = executeJsonRequest(method, altUrl, readTimeoutSec, jsonBody)
+                    activeBaseUrl = altBase
+                    result
+                } catch (_: IOException) {
+                    // Do not replace primary error with unreachable fallback (e.g. Tailscale off)
+                    throw e
+                }
             } else {
                 throw e
             }

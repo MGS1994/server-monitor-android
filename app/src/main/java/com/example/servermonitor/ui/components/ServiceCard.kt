@@ -136,7 +136,7 @@ fun ServiceCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "v${service.currentVersion}",
+                            text = formatVersionLabel(service.currentVersion),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -152,7 +152,7 @@ fun ServiceCard(
                                     .clickable(enabled = !readOnly && !isBusy, onClick = onUpdateClick)
                             ) {
                                 Text(
-                                    text = "↑ Update v${service.availableUpdateVersion}",
+                                    text = "↑ Update ${formatVersionLabel(service.availableUpdateVersion)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,

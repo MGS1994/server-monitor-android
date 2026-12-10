@@ -123,10 +123,10 @@ fun ServiceDetailSheet(
             if (service.portsSummary.isNotBlank()) DetailRow("Ports", service.portsSummary)
             service.healthNote?.let { DetailRow("Health", it) }
             service.extraSummary?.let { DetailRow("Live Stats", it) }
-            DetailRow("Current Version", "v${service.currentVersion}")
+            DetailRow("Current Version", formatVersionLabel(service.currentVersion))
             DetailRow(
                 "Available Update",
-                service.availableUpdateVersion?.let { "v$it" } ?: "Up to date"
+                service.availableUpdateVersion?.let { formatVersionLabel(it) } ?: "Up to date"
             )
             DetailRow("PID", service.pid?.toString() ?: "—")
             DetailRow("Port", service.port?.toString() ?: "—")

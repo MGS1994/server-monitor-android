@@ -65,4 +65,35 @@ class DeployStackYamlTest {
         assertTrue(isPresetInstalled(jellyfinPreset, services))
         org.junit.Assert.assertFalse(isPresetInstalled(nginxPreset, services))
     }
+
+    @Test
+    fun parseDockerRunToCompose_extractsNamePortsVolumesAndEnv() {
+        val cmd = """
+            docker run -d \
+              --name uptime-kuma \
+              -p 3001:3001 \
+              -v ./data:/app/data \
+              -e TZ=UTC \
+              --restart unless-stopped \
+              louislam/uptime-kuma:2
+        """.trimIndent()
+        val (name, yaml) = parseDockerRunToCompose(cmd)
+        assertEquals("uptime-kuma", name)
+        assertTrue(yaml.contains("image: louislam/uptime-kuma:2"))
+        assertTrue(yaml.contains("\"3001:3001\""))
+        assertTrue(yaml.contains("./data:/app/data"))
+        assertTrue(yaml.contains("TZ: \"UTC\""))
+        assertTrue(yaml.contains("restart: unless-stopped"))
+    }
+
+    @Test
+    fun formatVersionLabel_avoidsUglyVPrefixesOnNonNumericTags() {
+        assertEquals("New image", formatVersionLabel("vnew-image"))
+        assertEquals("New image", formatVersionLabel("new-image"))
+        assertEquals("latest", formatVersionLabel("vlatest"))
+        assertEquals("latest", formatVersionLabel("latest"))
+        assertEquals("v12.4ubu2604", formatVersionLabel("12.4ubu2604"))
+        assertEquals("v2026.05.0", formatVersionLabel("v2026.05.0"))
+        assertEquals("edge", formatVersionLabel("edge"))
+    }
 }

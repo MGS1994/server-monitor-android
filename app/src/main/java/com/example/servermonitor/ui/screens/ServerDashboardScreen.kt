@@ -283,6 +283,13 @@ fun ServerDashboardScreen(
                                     )
                                     HorizontalDivider()
                                     DropdownMenuItem(
+                                        text = { Text("All Servers Grid...") },
+                                        onClick = {
+                                            showServerMenu = false
+                                            viewModel.openMultiServerGrid()
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Connection Settings...") },
                                         onClick = {
                                             showServerMenu = false
@@ -396,7 +403,39 @@ fun ServerDashboardScreen(
                 }
             }
         },
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Surface(
+                    color = com.example.servermonitor.ui.theme.StatusColors.frostedCardBg,
+                    shape = RoundedCornerShape(18.dp),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        com.example.servermonitor.ui.theme.StatusColors.frostedBorder
+                    ),
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = data.visuals.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        data.visuals.actionLabel?.let { actionLbl ->
+                            TextButton(onClick = { data.performAction() }) {
+                                Text(actionLbl)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     ) { innerPadding ->
         if (uiState.isLoading && uiState.server == null && uiState.connectionError == null) {
             Box(
@@ -1567,11 +1606,38 @@ fun ServerDashboardScreen(
         com.example.servermonitor.ui.components.ComposeEditorDialog(
             project = project,
             composeInfo = uiState.composeEditorInfo,
+            envInfo = uiState.composeEnvInfo,
             isLoading = uiState.isLoadingCompose,
             isSaving = uiState.isSavingCompose,
+            isSavingEnv = uiState.isSavingComposeEnv,
             readOnly = readOnly,
             onSave = viewModel::saveComposeFile,
+            onSaveEnv = viewModel::saveComposeEnvFile,
             onDismiss = viewModel::dismissComposeEditor
+        )
+    }
+
+    if (uiState.showMultiServerGrid) {
+        com.example.servermonitor.ui.components.MultiServerGridDialog(
+            profiles = uiState.serverConfig.profiles,
+            activeProfileId = uiState.serverConfig.activeProfileId,
+            summaries = uiState.multiServerSummaries,
+            isLoading = uiState.isLoadingMultiServer,
+            onRefresh = viewModel::refreshMultiServerGrid,
+            onSelectProfile = { profile ->
+                viewModel.dismissMultiServerGrid()
+                viewModel.saveServerConfig(
+                    uiState.serverConfig.copy(
+                        useDemoMode = false,
+                        connectionMode = ConnectionMode.AGENT,
+                        activeProfileId = profile.id,
+                        baseUrl = profile.baseUrl,
+                        fallbackUrl = profile.fallbackUrl,
+                        authToken = profile.authToken
+                    )
+                )
+            },
+            onDismiss = viewModel::dismissMultiServerGrid
         )
     }
 
@@ -1595,7 +1661,12 @@ fun ServerDashboardScreen(
             onDismiss = viewModel::dismissConfigSheet,
             onSave = viewModel::saveServerConfig,
             onRotateToken = viewModel::rotateAgentToken,
-            isRotatingToken = uiState.isRotatingToken
+            isRotatingToken = uiState.isRotatingToken,
+            onTestConnection = viewModel::testConnectionDiagnostics,
+            isTestingConnection = uiState.isTestingConnection,
+            connectionTestResult = uiState.connectionTestResult,
+            onTestWebhook = viewModel::testWebhook,
+            isTestingWebhook = uiState.isTestingWebhook
         )
     }
 

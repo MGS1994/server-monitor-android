@@ -34,7 +34,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "3.0.1"
+AGENT_VERSION = "3.1.0"
 HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8085"))
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
@@ -48,6 +48,9 @@ ALLOW_STACK_DEPLOY = os.environ.get("ALLOW_STACK_DEPLOY", "false").strip().lower
 STACK_DEPLOY_ENABLED = ALLOW_STACK_DEPLOY and not READ_ONLY
 STACKS_DIR = os.environ.get("STACKS_DIR", "").strip()
 BACKUP_RETENTION_COUNT = max(1, int(os.environ.get("BACKUP_RETENTION_COUNT", "5")))
+WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
+WEBHOOK_TYPE = os.environ.get("WEBHOOK_TYPE", "auto").strip().lower() or "auto"
+WEBHOOK_COOLDOWN_SEC = max(60, int(os.environ.get("WEBHOOK_COOLDOWN_SEC", "900")))
 ALLOW_INSECURE_NO_AUTH = os.environ.get("ALLOW_INSECURE_NO_AUTH", "false").strip().lower() in ("1", "true", "yes")
 ALLOW_UNSIGNED_AGENT_UPDATE = os.environ.get("ALLOW_UNSIGNED_AGENT_UPDATE", "false").strip().lower() in ("1", "true", "yes")
 
@@ -859,6 +862,8 @@ def refresh_snapshot_cache():
         _cached_snapshot_ts = time.time()
         _snapshot_seq += 1
         _snapshot_cond.notify_all()
+    if WEBHOOK_URL:
+        threading.Thread(target=_check_alert_webhooks, args=(snapshot,), daemon=True).start()
     return snapshot
 
 
@@ -915,6 +920,110 @@ def _get_job(job_id):
     with _JOBS_LOCK:
         job = _JOBS.get(job_id)
         return dict(job) if job else None
+
+
+def _get_latest_job():
+    with _JOBS_LOCK:
+        if not _JOBS_ORDER:
+            return None
+        job = _JOBS.get(_JOBS_ORDER[-1])
+        return dict(job) if job else None
+
+
+_WEBHOOK_LOCK = threading.Lock()
+_WEBHOOK_LAST_SENT = {}
+_LAST_SMART_CHECK_TS = 0.0
+_LAST_SMART_DRIVES = []
+
+
+def send_push_webhook(title, body, priority="default", webhook_url=None, webhook_type=None):
+    url = (webhook_url or WEBHOOK_URL or "").strip()
+    if not url:
+        raise ValueError("WEBHOOK_URL is not configured in agent.env")
+    wtype = (webhook_type or WEBHOOK_TYPE or "auto").strip().lower()
+    if wtype == "auto":
+        lower = url.lower()
+        if "discord.com/api/webhooks" in lower or "discordapp.com/api/webhooks" in lower:
+            wtype = "discord"
+        elif "/message" in lower and "token=" in lower:
+            wtype = "gotify"
+        else:
+            wtype = "ntfy"
+
+    if wtype == "discord":
+        payload = json.dumps({"content": f"**{title}**\n{body}"}).encode("utf-8")
+        headers = {"Content-Type": "application/json", "User-Agent": "ServerMonitorAgent/3.1"}
+    elif wtype == "gotify":
+        prio = 8 if priority == "high" else 5
+        payload = json.dumps({"title": title, "message": body, "priority": prio}).encode("utf-8")
+        headers = {"Content-Type": "application/json", "User-Agent": "ServerMonitorAgent/3.1"}
+    else:
+        payload = body.encode("utf-8")
+        headers = {
+            "Title": title,
+            "Priority": "high" if priority == "high" else "default",
+            "User-Agent": "ServerMonitorAgent/3.1",
+        }
+    req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return resp.status
+
+
+def _emit_webhook_with_cooldown(key, title, body, priority="default"):
+    if not WEBHOOK_URL:
+        return
+    now = time.time()
+    with _WEBHOOK_LOCK:
+        last = _WEBHOOK_LAST_SENT.get(key, 0.0)
+        if now - last < WEBHOOK_COOLDOWN_SEC:
+            return
+        _WEBHOOK_LAST_SENT[key] = now
+    try:
+        send_push_webhook(title, body, priority=priority)
+    except Exception as ex:
+        logger.warning("Webhook delivery failed (%s): %s", key, ex)
+
+
+def _check_alert_webhooks(snapshot):
+    if not WEBHOOK_URL:
+        return
+    global _LAST_SMART_CHECK_TS, _LAST_SMART_DRIVES
+    srv = snapshot.get("server") or {}
+    host = srv.get("name") or "server"
+    cpu = float(srv.get("cpuUsagePercent") or 0.0)
+    mem_tot = float(srv.get("memoryTotalGb") or 0.0)
+    mem_used = float(srv.get("memoryUsedGb") or 0.0)
+    mem_pct = (mem_used / mem_tot * 100.0) if mem_tot > 0 else 0.0
+    disk_tot = float(srv.get("diskTotalGb") or 0.0)
+    disk_used = float(srv.get("diskUsedGb") or 0.0)
+    disk_pct = (disk_used / disk_tot * 100.0) if disk_tot > 0 else 0.0
+
+    if cpu >= 92.0:
+        _emit_webhook_with_cooldown("high_cpu", f"[{host}] High CPU ({cpu:.0f}%)", f"CPU usage reached {cpu:.1f}%", "high")
+    if mem_pct >= 92.0:
+        _emit_webhook_with_cooldown("high_mem", f"[{host}] High Memory ({mem_pct:.0f}%)", f"Memory {mem_used:.1f}/{mem_tot:.1f} GB", "high")
+    if disk_pct >= 90.0:
+        _emit_webhook_with_cooldown("high_disk", f"[{host}] High Disk ({disk_pct:.0f}%)", f"Storage {disk_used:.0f}/{disk_tot:.0f} GB", "high")
+
+    for svc in snapshot.get("services") or []:
+        if svc.get("oomKilled"):
+            _emit_webhook_with_cooldown(f"oom_{svc.get('id')}", f"[{host}] OOMKilled: {svc.get('name')}", "Container was killed due to out-of-memory (ExitCode 137).", "high")
+
+    now = time.time()
+    if now - _LAST_SMART_CHECK_TS >= 300.0:
+        _LAST_SMART_CHECK_TS = now
+        try:
+            _LAST_SMART_DRIVES = get_smart_drives()
+        except Exception:
+            pass
+    for drv in _LAST_SMART_DRIVES:
+        dev = drv.get("device") or "drive"
+        health = str(drv.get("health") or "").upper()
+        temp = drv.get("tempC")
+        if health == "FAILED":
+            _emit_webhook_with_cooldown(f"smart_fail_{dev}", f"[{host}] SMART FAILED: {dev}", f"Drive {dev} reported SMART failure!", "high")
+        if temp is not None and int(temp) >= 60:
+            _emit_webhook_with_cooldown(f"smart_temp_{dev}", f"[{host}] High Drive Temp: {dev}", f"Drive {dev} temperature reached {temp}°C", "high")
 
 
 def get_used_host_ports():
@@ -1131,6 +1240,17 @@ def _get_service_backup_info(service_id):
     }
 
 
+_BACKUP_EXCLUDE_ARGS = [
+    "--ignore-failed-read",
+    "--exclude=cache",
+    "--exclude=Cache",
+    "--exclude=transcodes",
+    "--exclude=metadata/People",
+    "--exclude=.cache",
+    "--exclude=*.log",
+]
+
+
 def _create_service_backup(service_id):
     config_path = _find_config_mount(service_id)
     if not config_path or not os.path.isdir(config_path):
@@ -1140,7 +1260,23 @@ def _create_service_backup(service_id):
     backup_file = _safe_backup_path(service_id, f"{service_id}-{stamp}.tar.gz")
     tmp_backup = f"{backup_file}.tmp.{os.getpid()}"
     try:
-        rc, _, err = run_cmd(["tar", "-czf", tmp_backup, "-C", config_path, "."], timeout=180)
+        rc, _, err = run_cmd(
+            ["tar", "-czf", tmp_backup] + _BACKUP_EXCLUDE_ARGS + ["-C", config_path, "."],
+            timeout=600,
+        )
+        if rc != 0 and ("Permission denied" in (err or "") or "Cannot open" in (err or "")):
+            # Fallback via Docker when container /config contains root-owned files
+            tmp_name = os.path.basename(tmp_backup)
+            rc, _, err = run_cmd(
+                [
+                    "docker", "run", "--rm",
+                    "-v", f"{config_path}:/src:ro",
+                    "-v", f"{_BACKUP_DIR}:/dst",
+                    "alpine",
+                    "tar", "-czf", f"/dst/{tmp_name}",
+                ] + _BACKUP_EXCLUDE_ARGS + ["-C", "/src", "."],
+                timeout=600,
+            )
         if rc != 0:
             raise RuntimeError(err or "tar backup failed")
         ok, _, vmsg = _verify_service_backup_archive(tmp_backup)
@@ -1827,6 +1963,48 @@ def _save_compose_file(project, content, apply_changes=False):
     return f"Saved {os.path.basename(compose_file)}"
 
 
+def _get_compose_env_file(project):
+    _, working_dir, _ = _resolve_compose_file(project)
+    env_path = os.path.realpath(os.path.join(working_dir, ".env"))
+    if os.path.commonpath([os.path.realpath(working_dir), env_path]) != os.path.realpath(working_dir):
+        raise ValueError("Invalid .env path")
+    exists = os.path.isfile(env_path)
+    writable = os.access(env_path, os.W_OK) if exists else os.access(working_dir, os.W_OK)
+    content = ""
+    if exists:
+        if os.path.getsize(env_path) > 512 * 1024:
+            raise ValueError(".env file exceeds 512 KB limit")
+        with open(env_path, "r", encoding="utf-8", errors="replace") as f:
+            content = f.read()
+    return {"project": project, "path": env_path, "content": content, "writable": writable, "exists": exists}
+
+
+def _save_compose_env_file(project, content):
+    if not isinstance(content, str):
+        raise ValueError(".env content must be text")
+    if len(content.encode("utf-8")) > 512 * 1024:
+        raise ValueError(".env content exceeds 512 KB limit")
+    _, working_dir, _ = _resolve_compose_file(project)
+    env_path = os.path.realpath(os.path.join(working_dir, ".env"))
+    if os.path.commonpath([os.path.realpath(working_dir), env_path]) != os.path.realpath(working_dir):
+        raise ValueError("Invalid .env path")
+    writable = os.access(env_path, os.W_OK) if os.path.exists(env_path) else os.access(working_dir, os.W_OK)
+    if not writable:
+        raise PermissionError(f".env file is not writable by agent: {env_path}")
+    tmp_path = os.path.join(working_dir, f".env.tmp.{os.getpid()}")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        if os.path.isfile(env_path):
+            shutil.copy2(env_path, f"{env_path}.bak")
+        os.replace(tmp_path, env_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+    return f"Saved .env for {project}"
+
+
 _SENSITIVE_MOUNT_PREFIXES = (
     "/etc",
     "/root",
@@ -2050,17 +2228,22 @@ def _execute_service_update(service_id, create_backup=False, progress_cb=None):
         base_cmd = ["docker", "compose"]
         for cfg in cfg_list:
             base_cmd.extend(["-f", cfg])
-        rc1, _, _ = run_cmd(base_cmd + ["pull", compose_service], timeout=180, cwd=compose_dir)
+        rc1, _, _ = run_cmd(base_cmd + ["pull", compose_service], timeout=600, cwd=compose_dir)
         if rc1 == 0:
             if progress_cb:
                 progress_cb(2, f"Recreating & starting {service_id}...")
-            rc2, _, _ = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=120, cwd=compose_dir)
+            rc2, _, _ = run_cmd(base_cmd + ["up", "-d", compose_service], timeout=180, cwd=compose_dir)
             compose_ok = (rc2 == 0)
 
     if not compose_ok:
         logger.info("Using Watchtower one-shot update for %s", service_id)
+        rc_wt, _, _ = run_cmd(["docker", "image", "inspect", "containrrr/watchtower:latest"], timeout=5)
+        if rc_wt != 0:
+            if progress_cb:
+                progress_cb(1, "Pulling Watchtower updater helper...")
+            run_cmd(["docker", "pull", "containrrr/watchtower:latest"], timeout=180)
         if progress_cb:
-            progress_cb(2, f"Updating & recreating {service_id}...")
+            progress_cb(2, f"Pulling & recreating {service_id} via Watchtower...")
         rc, _, err = run_cmd(
             [
                 "docker",
@@ -2073,7 +2256,7 @@ def _execute_service_update(service_id, create_backup=False, progress_cb=None):
                 "--cleanup",
                 service_id,
             ],
-            timeout=180,
+            timeout=600,
         )
         if rc != 0:
             raise RuntimeError(err or "Watchtower update failed")
@@ -2513,6 +2696,22 @@ class AgentHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
+        m_stack_env_get = re.match(r"^/api/stacks/([^/]+)/env$", path)
+        if m_stack_env_get:
+            project = m_stack_env_get.group(1)
+            try:
+                return self._send_json(200, _get_compose_env_file(project))
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/jobs/latest":
+            job = _get_latest_job()
+            return self._send_json(200, {"job": job})
+
         if path == "/api/ports/used":
             try:
                 return self._send_json(200, {"ports": get_used_host_ports()})
@@ -2865,6 +3064,7 @@ class AgentHandler(BaseHTTPRequestHandler):
                         )
                         _update_job(job_id, step=3, status="done", detail=res.get("message", "Deployed"), message=res.get("message", "Deployed"))
                     except Exception as ex:
+                        logger.exception("Async job %s failed", job_id)
                         _update_job(job_id, status="failed", detail=str(ex), error=str(ex))
 
                 threading.Thread(target=_run_deploy, daemon=True).start()
@@ -2896,6 +3096,55 @@ class AgentHandler(BaseHTTPRequestHandler):
                 return self._send_json(409, {"error": str(e)})
             except ValueError as e:
                 return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        if path == "/api/webhooks/test":
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                payload = {}
+                if length > 0:
+                    raw_body = self.rfile.read(min(length, 16384)).decode("utf-8", errors="replace")
+                    parsed = json.loads(raw_body or "{}")
+                    if isinstance(parsed, dict):
+                        payload = parsed
+                custom_url = (payload.get("url") or "").strip() or None
+                custom_type = (payload.get("type") or "").strip() or None
+                self._audit("webhook_test", "manual")
+                code = send_push_webhook(
+                    f"Server Monitor ({socket.gethostname()})",
+                    "Test webhook alert delivered successfully.",
+                    priority="default",
+                    webhook_url=custom_url,
+                    webhook_type=custom_type,
+                )
+                return self._send_json(200, {"message": f"Webhook delivered (HTTP {code})"})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        m_stack_env_post = re.match(r"^/api/stacks/([^/]+)/env$", path)
+        if m_stack_env_post:
+            project = m_stack_env_post.group(1)
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length <= 0 or length > 600_000:
+                    return self._send_json(400, {"error": "Invalid .env payload size"})
+                raw_body = self.rfile.read(length).decode("utf-8")
+                payload = json.loads(raw_body)
+                if not isinstance(payload, dict):
+                    return self._send_json(400, {"error": "JSON object required"})
+                content = payload.get("content", "")
+                self._audit("stack_env_save", project)
+                msg = _save_compose_env_file(project, content)
+                return self._send_json(200, {"message": msg})
+            except PermissionError as e:
+                return self._send_json(403, {"error": str(e)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
 
@@ -2961,6 +3210,7 @@ class AgentHandler(BaseHTTPRequestHandler):
                         summary_msg = "\n".join(summaries) if summaries else "Cleanup complete"
                         _update_job(job_id, step=3, status="done", detail=summary_msg, message=summary_msg)
                     except Exception as ex:
+                        logger.exception("Async job %s failed", job_id)
                         _update_job(job_id, status="failed", detail=str(ex), error=str(ex))
 
                 threading.Thread(target=_run_cleanup, daemon=True).start()
@@ -3146,6 +3396,7 @@ class AgentHandler(BaseHTTPRequestHandler):
                         refresh_snapshot_cache()
                         _update_job(job_id, step=3, status="done", detail=f"Updated {service_id}", message=f"Updated {service_id}")
                     except Exception as ex:
+                        logger.exception("Async job %s failed", job_id)
                         _update_job(job_id, status="failed", detail=str(ex), error=str(ex))
 
                 threading.Thread(target=_run_upd, daemon=True).start()
@@ -3190,6 +3441,7 @@ class AgentHandler(BaseHTTPRequestHandler):
                         )
                         _update_job(job_id, step=3, status="done", detail=msg, message=msg)
                     except Exception as ex:
+                        logger.exception("Async job %s failed", job_id)
                         _update_job(job_id, status="failed", detail=str(ex), error=str(ex))
 
                 threading.Thread(target=_run_rem, daemon=True).start()

@@ -159,6 +159,97 @@ internal fun findNextFreePort(preferred: Int, usedPorts: Set<Int>): Int {
     return candidate
 }
 
+internal fun parseDockerRunToCompose(command: String): Pair<String, String> {
+    val tokens = mutableListOf<String>()
+    val cur = StringBuilder()
+    var quote: Char? = null
+    val cleaned = command.replace("\\\n", " ").replace("\r", " ").replace("\n", " ").trim()
+    var i = 0
+    while (i < cleaned.length) {
+        val ch = cleaned[i]
+        if (quote != null) {
+            if (ch == quote) {
+                quote = null
+            } else {
+                cur.append(ch)
+            }
+        } else {
+            when {
+                ch == '"' || ch == '\'' -> quote = ch
+                ch.isWhitespace() -> {
+                    if (cur.isNotEmpty()) {
+                        tokens.add(cur.toString())
+                        cur.clear()
+                    }
+                }
+                else -> cur.append(ch)
+            }
+        }
+        i++
+    }
+    if (cur.isNotEmpty()) tokens.add(cur.toString())
+
+    var idx = 0
+    if (tokens.getOrNull(idx) == "sudo") idx++
+    if (tokens.getOrNull(idx) == "docker") idx++
+    if (tokens.getOrNull(idx) == "run") idx++
+
+    var name = ""
+    var restart = "unless-stopped"
+    val ports = mutableListOf<String>()
+    val volumes = mutableListOf<String>()
+    val envs = mutableListOf<String>()
+    var network = ""
+    var image = ""
+
+    while (idx < tokens.size) {
+        val tok = tokens[idx]
+        when {
+            tok == "-d" || tok == "--detach" || tok == "--rm" || tok == "-it" || tok == "-i" || tok == "-t" -> idx++
+            tok == "--name" && idx + 1 < tokens.size -> { name = tokens[idx + 1]; idx += 2 }
+            tok.startsWith("--name=") -> { name = tok.substringAfter("="); idx++ }
+            (tok == "-p" || tok == "--publish") && idx + 1 < tokens.size -> { ports.add(tokens[idx + 1]); idx += 2 }
+            tok.startsWith("-p=") || tok.startsWith("--publish=") -> { ports.add(tok.substringAfter("=")); idx++ }
+            (tok == "-v" || tok == "--volume") && idx + 1 < tokens.size -> { volumes.add(tokens[idx + 1]); idx += 2 }
+            tok.startsWith("-v=") || tok.startsWith("--volume=") -> { volumes.add(tok.substringAfter("=")); idx++ }
+            (tok == "-e" || tok == "--env") && idx + 1 < tokens.size -> { envs.add(tokens[idx + 1]); idx += 2 }
+            tok.startsWith("-e=") || tok.startsWith("--env=") -> { envs.add(tok.substringAfter("=")); idx++ }
+            tok == "--restart" && idx + 1 < tokens.size -> { restart = tokens[idx + 1]; idx += 2 }
+            tok.startsWith("--restart=") -> { restart = tok.substringAfter("="); idx++ }
+            (tok == "--network" || tok == "--net") && idx + 1 < tokens.size -> { network = tokens[idx + 1]; idx += 2 }
+            tok.startsWith("--network=") -> { network = tok.substringAfter("="); idx++ }
+            tok.startsWith("-") -> {
+                // Skip unknown flag with value if next token doesn't start with '-' and isn't the last image token
+                idx += if (idx + 2 < tokens.size && !tokens[idx + 1].startsWith("-") && !tok.contains("=")) 2 else 1
+            }
+            else -> {
+                image = tok
+                break
+            }
+        }
+    }
+
+    val safeService = name.ifBlank {
+        image.substringAfterLast("/").substringBefore(":").replace(Regex("[^a-zA-Z0-9._-]"), "-")
+    }.ifBlank { "app" }
+    val yaml = buildString {
+        appendLine(
+            buildComposeYamlFromForm(
+                serviceName = safeService,
+                image = image.ifBlank { "nginx:alpine" },
+                portMapping = ports.joinToString("\n"),
+                volumeMapping = volumes.joinToString("\n"),
+                envLines = envs.joinToString("\n"),
+                restartPolicy = restart
+            ).trimEnd()
+        )
+        if (network.isNotBlank() && network != "host") {
+            appendLine("    network_mode: $network")
+        }
+    }
+    return safeService to yaml
+}
+
 internal fun isPresetInstalled(
     preset: StackPreset,
     installedServices: List<com.example.servermonitor.data.model.ServiceInfo>
@@ -537,18 +628,61 @@ fun DeployStackDialog(
                     }
 
                     else -> {
-                        OutlinedTextField(
-                            value = yamlContent,
-                            onValueChange = { yamlContent = it },
-                            textStyle = TextStyle(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                        )
+                        var showDockerRunBox by remember { mutableStateOf(false) }
+                        var dockerRunInput by remember { mutableStateOf("") }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "compose.yaml",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(onClick = { showDockerRunBox = !showDockerRunBox }) {
+                                    Text(if (showDockerRunBox) "Hide Converter" else "From docker run")
+                                }
+                            }
+                            if (showDockerRunBox) {
+                                OutlinedTextField(
+                                    value = dockerRunInput,
+                                    onValueChange = { dockerRunInput = it },
+                                    label = { Text("Paste docker run command...") },
+                                    placeholder = { Text("docker run -d --name app -p 8088:80 nginx:alpine") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        val (parsedName, parsedYaml) = parseDockerRunToCompose(dockerRunInput)
+                                        if (stackName.isBlank()) stackName = parsedName
+                                        yamlContent = parsedYaml
+                                        showDockerRunBox = false
+                                    },
+                                    enabled = dockerRunInput.isNotBlank(),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Convert to compose.yaml")
+                                }
+                            }
+                            OutlinedTextField(
+                                value = yamlContent,
+                                onValueChange = { yamlContent = it },
+                                textStyle = TextStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            )
+                        }
                     }
                 }
 

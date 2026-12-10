@@ -90,6 +90,16 @@ fun formatServiceDisplayName(rawName: String): String {
         .ifBlank { trimmed }
 }
 
+fun formatVersionLabel(raw: String?): String {
+    val cleaned = raw?.trim().orEmpty()
+    if (cleaned.isEmpty()) return "latest"
+    val lower = cleaned.lowercase()
+    if (lower == "new-image" || lower == "vnew-image") return "New image"
+    if (lower == "latest" || lower == "vlatest") return "latest"
+    val stripped = cleaned.removePrefix("v").removePrefix("V")
+    return if (stripped.firstOrNull()?.isDigit() == true) "v$stripped" else cleaned
+}
+
 private enum class ServiceBrand {
     JELLYFIN, SONARR, RADARR, PROWLARR, PIHOLE, QBITTORRENT,
     NGINX, MARIADB, REDIS, UPTIME_KUMA, VAULTWARDEN, PORTAINER, GENERIC
